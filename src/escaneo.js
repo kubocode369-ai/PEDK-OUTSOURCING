@@ -57,6 +57,15 @@ let destinos = [];
 let iDestino = 0;
 let iFormato = 0;
 let iColor = 0;
+/**
+ * DOBLE CARA (16-11-2026): el alimentador de la BM5220ADW lee las dos caras solo
+ * (DADF de 50 hojas, según las fichas del modelo). El firmware ya aceptaba
+ * `SCAN_PARAM_AUTODUPLEX` (-> true), pero siempre se mandaba apagado. Cada vez que se
+ * abre la pantalla vuelve a UNA cara, que es como funcionó siempre: quien no toque el
+ * botón escanea igual que antes. Sólo vale con las hojas en el alimentador; en el
+ * cristal no hay quien dé la vuelta a la hoja.
+ */
+let dobleCara = false;
 let trabajo = null;
 /** true cuando la cancelación la pidió la persona, para no confundirla con la del equipo. */
 let canceladoPorNosotros = false;
@@ -268,7 +277,7 @@ function escanear() {
     ponerParametro(param, 'SCAN_PARAM_RESOLUTION', 'Resolution', RESOLUCION);
     ponerParametro(param, 'SCAN_PARAM_COLORTYPE', 'ColorType', COLORES[iColor].valor);
     ponerParametro(param, 'SCAN_PARAM_FILEFMTTYPE', 'FileFmtType', FORMATOS[iFormato].valor);
-    ponerParametro(param, 'SCAN_PARAM_AUTODUPLEX', 'AutoDuplex', false);
+    ponerParametro(param, 'SCAN_PARAM_AUTODUPLEX', 'AutoDuplex', dobleCara);
     if (!ponerDestino(param, destino)) {
         decir('No se pudo preparar el destino.', COLOR.peligro);
         repintar();
@@ -413,6 +422,15 @@ function render() {
         iColor = (iColor + 1) % COLORES.length;
         repintar();
     }));
+    w.push(boton('caras', 370, 124, 98, 40, dobleCara ? '2 caras' : '1 cara', COLOR.acento, () => {
+        // Con un trabajo en marcha no se cambia: ya salió con lo que se eligió.
+        if (estado !== 'listo') {
+            return;
+        }
+        dobleCara = !dobleCara;
+        decir(dobleCara ? 'Doble cara: ponga las hojas en el alimentador de arriba.' : '', COLOR.suave);
+        repintar();
+    }));
 
     if (terminando) {
         // Nada que pulsar mientras el equipo guarda, salvo desistir.
@@ -444,6 +462,7 @@ export function abrirEscaneo(usuario, volver) {
         iDestino = 0;
         iFormato = 0;
         iColor = 0;
+        dobleCara = false;
         decir('', COLOR.suave);
     }
     mostrar('escaneo', render);

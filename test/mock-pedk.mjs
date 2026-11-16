@@ -429,6 +429,7 @@ export function makePedk(opts = {}) {
             scan: { ScanJob: class ScanJob extends Trabajo {}, ScanParameterSet: Parametros,
                 Resolution: Valor('Resolution'), ColorType: Valor('ColorType'),
                 FileFmtType: Valor('FileFmtType'), ScanMode: Valor('ScanMode'),
+                AutoDuplex: Valor('AutoDuplex'),
                 AddressBookParam: LibretaTrabajo, JobStateListener: class JobStateListener {} },
             addressbook: {
                 getEmailAddrNum: () => 2, getSMBAddrNum: () => 1, getFTPAddrNum: () => 0,

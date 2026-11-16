@@ -2021,6 +2021,37 @@ hablar(); console.log('· Escanear desde la app'); silenciar();
     mock.pulsar('terminar');
     mock.copiaAvisa('JBSts_Finish');
 
+    // Doble cara: apagada de fábrica; se elige en cada escaneo y no se queda puesta.
+    hablar();
+    check('de fábrica se escanea a una cara, como siempre', eBn.param.SCAN_PARAM_AUTODUPLEX === false
+        && /1 cara/.test(mock.textos()), JSON.stringify(eBn.param) + ' ' + mock.textos());
+    silenciar();
+    escaneo.abrirEscaneo('ana', () => {});
+    mock.pulsar('caras');
+    hablar();
+    check('se puede elegir doble cara, y dice dónde poner las hojas', /2 caras/.test(mock.textos())
+        && /alimentador/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('escanear');
+    const eDoble = mock.arrancados[mock.arrancados.length - 1];
+    mock.pulsar('caras');
+    hablar();
+    check('el escaneo sale con doble cara (AutoDuplex true)', eDoble.param.SCAN_PARAM_AUTODUPLEX === true,
+        JSON.stringify(eDoble.param));
+    check('con el escaneo en marcha no se puede cambiar', /2 caras/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
+    mock.copiaAvisa('JBSts_Finish');
+    escaneo.abrirEscaneo('ana', () => {});
+    mock.pulsar('escanear');
+    const eUna = mock.arrancados[mock.arrancados.length - 1];
+    hablar();
+    check('al abrir de nuevo vuelve a una cara', eUna.param.SCAN_PARAM_AUTODUPLEX === false && /1 cara/.test(mock.textos()),
+        JSON.stringify(eUna.param) + ' ' + mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
+    mock.copiaAvisa('JBSts_Finish');
+
     // Mientras el equipo guarda no debe haber botones que invitar a pulsar dos veces:
     // el 25-09-2026 `finish()` tardó ~50 s y la persona lo pulsó tres veces.
     mock.pulsar('escanear');
