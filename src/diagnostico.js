@@ -23,6 +23,7 @@ import * as vigia from './vigia.js';
 import * as estados from './estados.js';
 import * as explorar from './explorar.js';
 import * as web from './web.js';
+import * as monitoreo from './monitoreo.js';
 
 const LINEAS_POR_PAGINA = 9;
 
@@ -126,7 +127,9 @@ function render() {
     const info = paginar(lineas, pagina, LINEAS_POR_PAGINA);
     pagina = info.pagina;
     const w = [pantalla()];
-    w.push(etiqueta('t', 12, 8, 230, 22, 'Diagnóstico del equipo', COLOR.texto));
+    w.push(etiqueta('t', 12, 8, 110, 22, 'Diagnóstico', COLOR.texto));
+    // Monitoreo remoto, fase 1: sólo lee y manda UN informe de prueba al PC.
+    w.push(boton('consumibles', 124, 6, 118, 30, 'Consumibles', COLOR.acento, medirConsumibles));
     w.push(boton('trabajos', 250, 6, 118, 30, 'Trabajos', COLOR.acento, () => vigia.abrirVigia(() => {
         lineas = informe();
         mostrar('diagnostico', render);
@@ -170,6 +173,34 @@ function render() {
     }
     w.push(etiqueta('msg', 12, 296, 456, 20, recortar(mensaje, 62), colorMensaje));
     return w;
+}
+
+function medirConsumibles() {
+    const lectura = monitoreo.leer();
+    monitoreo.volcar(lectura);
+    lineas = monitoreo.lineas(lectura);
+    pagina = 0;
+    decir('Leyendo la web del equipo…', COLOR.aviso);
+    repintar();
+    const pintar = (texto, color) => {
+        decir(texto, color);
+        if (pantallaActiva() === 'diagnostico') {
+            repintar();
+        }
+    };
+    // Todo DESPUÉS de pintar: si el firmware tarda, el panel ya está dibujado.
+    setTimeout(guard('consumiblesWeb', () => {
+        // El % de tóner y tambor no está en el SDK de este equipo: está en su web.
+        monitoreo.leerWebEquipo(lectura.informe, (w) => {
+            lineas = monitoreo.lineas(lectura);
+            lineas.splice(1, 0, 'Web del equipo: ' + (w.ok ? 'OK · ' : 'FALLÓ · ') + w.detalle);
+            pintar('Enviando al PC…', COLOR.aviso);
+            monitoreo.enviar(config.MONITOREO_URL_PRUEBA, lectura.informe, (r) => {
+                pintar((r.ok ? 'Envío OK' : 'Envío FALLÓ') + ' (' + r.ms + ' ms): ' + r.detalle,
+                    r.ok ? COLOR.ok : COLOR.peligro);
+            });
+        });
+    }), 300);
 }
 
 function iniciarPrueba() {

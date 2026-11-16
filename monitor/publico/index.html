@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitor Vizo</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<header class="cab">
+  <div class="cab-in">
+    <img src="logo.svg" alt="Vizo" class="logo">
+    <span class="cab-titulo">Monitor de impresoras</span>
+    <nav class="cab-acc" id="acciones" hidden>
+      <button class="b" id="bEmpresas" type="button">Empresas</button>
+      <button class="b" id="bEventos" type="button">Actividad</button>
+      <button class="b b-sec" id="bSalir" type="button">Salir</button>
+    </nav>
+  </div>
+</header>
+
+<main id="app">
+  <section id="acceso" class="acceso" hidden>
+    <form id="fAcceso" class="tarjeta acceso-caja">
+      <h1 id="accesoTitulo">Entrar</h1>
+      <p id="accesoTexto" class="suave">Escriba la contraseña del monitor.</p>
+      <input type="password" id="clave" autocomplete="current-password" required minlength="6" placeholder="Contraseña">
+      <button class="b b-pri" type="submit">Entrar</button>
+      <p id="accesoError" class="error" hidden></p>
+    </form>
+  </section>
+
+  <section id="tablero" hidden>
+    <div class="kpis" id="kpis"></div>
+    <div class="filtros">
+      <select id="fEmpresa" aria-label="Empresa"></select>
+      <input type="search" id="fBuscar" placeholder="Buscar por nombre, serie o ubicación" aria-label="Buscar">
+      <label class="chk"><input type="checkbox" id="fProblemas"> Sólo con algo que atender</label>
+      <span class="suave peq" id="actualizado"></span>
+    </div>
+    <div id="grupos"></div>
+  </section>
+</main>
+
+<dialog id="dFicha" class="panel-lateral"></dialog>
+<dialog id="dEmpresas" class="modal"></dialog>
+<dialog id="dEventos" class="modal modal-ancho"></dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

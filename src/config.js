@@ -115,4 +115,14 @@ export const config = {
      * Comprimida (lo normal) son ~160 trozos.
      */
     WEB_SUBIDA_MAX_TROZOS: 2000,
+
+    /**
+     * MONITOREO REMOTO, fase 1 (sólo medir): Diagnóstico > Consumibles manda UN informe
+     * a esta dirección, el servidor de `monitor/` corriendo en el PC de pruebas. Cuando
+     * esté medido, la dirección pasará a ser un ajuste de la web (fase 3).
+     */
+    MONITOREO_URL_PRUEBA: 'http://192.168.0.100:8290/api/v1/reporte',
+    /** Tiene que coincidir con `claveDispositivos` de monitor/datos/config.json. */
+    MONITOREO_CLAVE: 'vizo-pruebas',
+    MONITOREO_TIMEOUT_MS: 8000,
 };

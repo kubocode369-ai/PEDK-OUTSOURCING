@@ -922,7 +922,7 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
     silenciar();
     mock.pulsar('volver');
     hablar();
-    check('Volver regresa al diagnóstico', /Diagnóstico del equipo/.test(mock.textos()), mock.textos());
+    check('Volver regresa al diagnóstico', /Diagnóstico \| Consumibles/.test(mock.textos()), mock.textos());
     silenciar();
     const antesExplorar = consola.length;
     mock.pulsar('explorar');
@@ -2223,6 +2223,129 @@ hablar(); console.log('· Restablecer el PIN de admin (código de Soprint)'); si
     equipo({ serie: 'EINVALIDPARAM' });
     hablar();
     check('sin serie legible se enseña "?"', rescate.serie() === '?');
+    silenciar();
+}
+
+/* ------------------------------------------------------------------ */
+hablar(); console.log('· Monitoreo remoto: leer consumibles y mandarlos (fase 1)'); silenciar();
+{
+    const monitoreo = await import('./.build/monitoreo.mjs');
+    const estados = await import('./.build/estados.mjs');
+    const diagnostico = await import('./.build/diagnostico.mjs');
+
+    equipo({ trabajos: true });
+    estados.iniciar();
+    mock.estado('PEDK_SID_W_PRINT_TONER_NEAR_EMPTY_K');
+    mock.estado('PEDK_SID_W_PRINT_FUSER_NEAR_LIFE_END');
+    mock.estado('PEDK_SID_W_PRINT_TONER_NEAR_EMPTY_K', true);
+    const l = monitoreo.leer();
+    const i = l.informe;
+    hablar();
+    check('lee la serie y el modelo', i.serie === 'CV3DV0004X' && /BM5220ADW/.test(i.modelo), JSON.stringify(i));
+    check('el % llega como texto y se manda como número', i.toner.pct === 62 && i.tambor.pct === 80, JSON.stringify(i.toner));
+    check('los estados del tóner y el tambor', i.toner.estado === 0 && i.tambor.estado === 0);
+    check('los contadores que da el equipo, y no los que devuelven error',
+        i.cont.hojas === 12345 && i.cont.a4 === 9000 && !('carta' in i.cont), JSON.stringify(i.cont));
+    check('manda los avisos levantados ahora, no los ya retirados',
+        i.estados.join() === 'PEDK_SID_W_PRINT_FUSER_NEAR_LIFE_END', JSON.stringify(i.estados));
+    check('lo crudo de cada lectura queda para el log', l.crudo.some(([k, v]) => k === 'carta' && /EINVALIDPARAM/.test(v)));
+    check('el informe es pequeño', JSON.stringify(i).length < 900, JSON.stringify(i).length);
+    silenciar();
+
+    // Un firmware que no trae nada de esto: no lanza, manda nulls.
+    equipo({ sinConsumibles: true, consumibles: { tonerEstado: 'EOPNOTSUPP' } });
+    const v = monitoreo.leer().informe;
+    hablar();
+    check('sin DeviceInfo no lanza y deja los % vacíos',
+        v.toner.pct === null && v.toner.estado === null && Object.keys(v.cont).length === 0, JSON.stringify(v));
+    // Así está la BM5220ADW (07-10-2026): sin DeviceInfo. El % sale de su web propia;
+    // ésta es la respuesta REAL de /shtml/omDB.shtml?DEVICE leída con curl.
+    const OMDB = readFileSync(join(aqui, 'fixtures', 'omDB-DEVICE.txt'), 'utf8');
+    const om = monitoreo.leerOmDB(OMDB);
+    check('lee la página del equipo (valores en base64)',
+        om.TonerRemain === '76' && om.drumRemain === '98' && om.CartridgeType === 'TLB5220' && om.expectedPrintNum === '776',
+        JSON.stringify(om));
+    check('base64 sin atob', monitoreo.base64('VExCNTIyMA==') === 'TLB5220' && monitoreo.base64('My5ILjEuMg==') === '3.H.1.2');
+    check('un error no se toma por número',
+        monitoreo.numero('EINVALIDPARAM') === null && monitoreo.numero('80') === 80 && monitoreo.numero('75%') === 75);
+    silenciar();
+
+    // El envío: POST al servidor con la clave.
+    equipo({ red: { respuestas: { '/api/v1/reporte': { code: 200, body: {} } } } });
+    let res = null;
+    monitoreo.enviar('http://pc:8290/api/v1/reporte', monitoreo.leer().informe, (r) => { res = r; });
+    const p = mock.peticiones().slice(-1)[0];
+    hablar();
+    check('manda el informe por POST', p && p.method === 'POST' && p.cuerpo && p.cuerpo.serie === 'CV3DV0004X', JSON.stringify(p));
+    check('y avisa de que llegó', res && res.ok === true, JSON.stringify(res));
+    silenciar();
+
+    equipo({ red: { caida: true } });
+    res = null;
+    monitoreo.enviar('http://pc:8290/api/v1/reporte', {}, (r) => { res = r; });
+    hablar();
+    check('si el PC no está, lo dice sin lanzar', res && res.ok === false, JSON.stringify(res));
+    silenciar();
+
+    // La web del equipo completa el informe: % de tóner y tambor, modelos, hojas.
+    equipo({ sinConsumibles: true, red: { respuestas: { '/shtml/omDB.shtml?DEVICE': { code: 200, body: OMDB } } } });
+    let w = null;
+    const inf = monitoreo.leer().informe;
+    monitoreo.leerWebEquipo(inf, (r) => { w = r; });
+    hablar();
+    check('con la web del equipo llegan el % de tóner y tambor',
+        w && w.ok && inf.toner.pct === 76 && inf.tambor.pct === 98, JSON.stringify(w) + ' ' + JSON.stringify(inf.toner));
+    check('y el modelo de cartucho y tambor, y las hojas que quedan',
+        inf.toner.modelo === 'TLB5220' && inf.tambor.modelo === 'DLB5220' && inf.toner.hojasRestantes === 776
+        && inf.tambor.hojas === 480 && inf.cobertura === 8 && inf.fw.dc === '3.H.1.2' && inf.cont.total === 814,
+        JSON.stringify(inf));
+    check('la pide al propio equipo', mock.peticiones().some((x) => x.url === 'http://127.0.0.1/shtml/omDB.shtml?DEVICE' && x.method === 'GET'));
+    silenciar();
+
+    // Si fetchData entrega el cuerpo como objeto (no medido aún), no se inventa nada.
+    equipo({ sinConsumibles: true, red: { respuestas: { '/shtml/omDB.shtml?DEVICE': { code: 200, body: {} } } } });
+    w = null;
+    const inf2 = monitoreo.leer().informe;
+    monitoreo.leerWebEquipo(inf2, (r) => { w = r; });
+    hablar();
+    check('si la web no da texto, falla limpio y el informe sigue sin %', w && w.ok === false && inf2.toner.pct === null, JSON.stringify(w));
+    silenciar();
+
+    // MEDIDO 07-10-2026: por 127.0.0.1 el equipo da code -2 sin cuerpo. Se prueba su IP.
+    equipo({ sinConsumibles: true, red: { respuestas: {
+        'http://127.0.0.1/shtml/omDB.shtml?DEVICE': { code: -2, body: undefined },
+        'http://192.168.0.102/shtml/omDB.shtml?DEVICE': { code: 200, body: OMDB },
+    } } });
+    w = null;
+    const inf3 = monitoreo.leer().informe;
+    monitoreo.leerWebEquipo(inf3, (r) => { w = r; });
+    hablar();
+    check('si 127.0.0.1 no contesta, prueba la IP del equipo', w && w.ok && /192\.168\.0\.102/.test(w.detalle) && inf3.toner.pct === 76, JSON.stringify(w));
+    check('y manda la IP local del equipo', inf3.ipLocal === '192.168.0.102');
+    const antes = mock.peticiones().length;
+    monitoreo.leerWebEquipo(monitoreo.leer().informe, () => {});
+    check('la próxima vez va directo a la que funcionó',
+        mock.peticiones().slice(antes)[0].url === 'http://192.168.0.102/shtml/omDB.shtml?DEVICE', JSON.stringify(mock.peticiones().slice(antes)));
+    silenciar();
+
+    // Desde el panel: Diagnóstico > Consumibles lee el SDK, la web, y manda la prueba.
+    equipo({ sinConsumibles: true, red: { respuestas: {
+        '/api/v1/reporte': { code: 200, body: {} },
+        '/shtml/omDB.shtml?DEVICE': { code: 200, body: OMDB },
+    } } });
+    diagnostico.abrirDiagnostico(() => {});
+    mock.pulsar('consumibles');
+    hablar();
+    check('Consumibles enseña lo del SDK al momento', /Equipo: Pantum BM5220ADW/.test(mock.textos()), mock.textos());
+    silenciar();
+    await esperar(400);
+    hablar();
+    check('luego el tóner de la web, y manda UN informe al PC de pruebas',
+        /Tóner: 76% · estado 0 · TLB5220/.test(mock.textos())
+        && mock.peticiones().filter((x) => x.url === config.MONITOREO_URL_PRUEBA).length === 1
+        && /Envío OK/.test(mock.textos()), mock.textos());
+    const enviado = mock.peticiones().find((x) => x.url === config.MONITOREO_URL_PRUEBA);
+    check('el informe enviado lleva el % de la web', enviado && enviado.cuerpo.toner.pct === 76, JSON.stringify(enviado && enviado.cuerpo));
     silenciar();
 }
 

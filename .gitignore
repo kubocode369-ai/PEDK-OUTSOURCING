@@ -8,3 +8,7 @@ test/.build/
 # Los respaldos llevan las huellas de los PIN: nunca al repositorio.
 herramientas/respaldos/
 herramientas/usuarios.json
+
+# Monitor: lo que mandan las impresoras de los clientes y la contraseña.
+monitor/datos/
+monitor/datos-demo/

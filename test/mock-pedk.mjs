@@ -85,11 +85,39 @@ export function makePedk(opts = {}) {
     const ignora = new Set(opts.ignora || []);        // acepta la llamada y no cambia nada
     const rechaza = new Set(opts.rechaza || []);      // lanza EOPNOTSUPP
 
+    /**
+     * Consumibles y contadores, con la forma que PROMETE la doc del SDK (sin medir):
+     * los % como String, los estados y contadores como Number. Con `sinConsumibles`
+     * se imita un firmware que no los trae; `consumibles` sobrescribe valores.
+     */
+    const cons = Object.assign({
+        toner: '62', tambor: '80', tonerEstado: 0, tamborEstado: 0, cobertura: '5',
+        hojas: 12345, mono: 13000, a4: 9000, carta: 'EINVALIDPARAM',
+    }, opts.consumibles || {});
+    const conConsumibles = !opts.sinConsumibles;
     const setting = {
         // Medido el 30-09-2026: devuelve la serie de la etiqueta como string.
         ProductInfo: class {
             getProductName() { return 'Pantum BM5220ADW Series'; }
             getProductSerialNumber() { return opts.serie !== undefined ? opts.serie : 'CV3DV0004X'; }
+            getKTonerStatus() { return cons.tonerEstado; }
+            getKDrumModuleStatus() { return cons.tamborEstado; }
+        },
+        ...(conConsumibles ? {
+            DeviceInfo: class {
+                getKTonerRemainVal() { return cons.toner; }
+                getKDrumModuleRemainVal() { return cons.tambor; }
+                getDeviceAverageCoverageRate() { return cons.cobertura; }
+                getDC_FW_Version() { return 'V1.2.3'; }
+            },
+            getTotalPrintedSheets: () => cons.hojas,
+            getTotalMonoPrintPage: () => cons.mono,
+            getTotalPagesByMediaSize: (t) => (t === 'MEDIA_SIZE_A4' ? cons.a4 : cons.carta),
+        } : {}),
+        // IP del equipo (doc del SDK; medido que existe la clase, no los valores).
+        netsetting: class {
+            getWiredNetIPv4Addr() { return opts.ip !== undefined ? opts.ip : '192.168.0.102'; }
+            getWiFiIpAddrInfo() { return 'EOPNOTSUPP'; }
         },
         FUNCTION_TYPE,
         FUNCTION_SWITCH: { FUNC_SW_ON: 'FUNC_SW_ON', FUNC_SW_OFF: 'FUNC_SW_OFF' },
@@ -193,7 +221,8 @@ export function makePedk(opts = {}) {
                     return 'EXIT_SUCCESS';
                 }
                 const ruta = String(req.url).replace(/^http:\/\/[^/]*/, '');
-                const r = (conf.respuestas && conf.respuestas[ruta]) || { code: 200, body: {} };
+                // La URL completa manda sobre la ruta: así se distingue 127.0.0.1 de la IP.
+                const r = (conf.respuestas && (conf.respuestas[req.url] || conf.respuestas[ruta])) || { code: 200, body: {} };
                 cb('200 OK', { code: r.code, body: r.body, headers: null });
                 return 'EXIT_SUCCESS';
             },

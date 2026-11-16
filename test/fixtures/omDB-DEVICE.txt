@@ -1,0 +1,21 @@
+
+SN.DATA.wifiEnumerated = new OM('MQ==', 'wifiEnumerated', SN.TYPE.OnlyValue, MODULE_EXTERN, 9);
+SN.DATA.wifiEthrEnumerated = new OM('', 'wifiEthrEnumerated', SN.TYPE.OnlyValue, MODULE_EXTERN, 10);
+SN.DATA.omFirmVersion = new OM('My5ILjEuMg==', 'omFirmVersion', SN.TYPE.StaticValue, MODULE_EXTERN, 13);
+SN.DATA.omProductID = new OM('MTAwNzM=', 'omProductID', SN.TYPE.StaticValue, MODULE_EXTERN, 14);
+SN.DATA.omFirmName = new OM('', 'omFirmName', SN.TYPE.StaticValue, MODULE_EXTERN, 15);
+SN.DATA.omGCPEnumerated = new OM('', 'omGCPEnumerated', SN.TYPE.OnlyValue, MODULE_EXTERN, 28);
+SN.DATA.omPrinterCountryCode = new OM('OTc=', 'omPrinterCountryCode', SN.TYPE.OnlyValue, MODULE_EXTERN, 29);
+SN.DATA.omWebLoginTimeout = new OM('NjA=', 'omWebLoginTimeout', SN.TYPE.OnlyValue, MODULE_EXTERN, 65);
+
+SN.DATA.TotalPageCnt = new OM('ODE0', 'TotalPageCnt', SN.TYPE.StaticValue, MODULE_DEVICE, 0);
+SN.DATA.CartridgeType = new OM('VExCNTIyMA==', 'CartridgeType', SN.TYPE.StaticValue, MODULE_DEVICE, 1);
+SN.DATA.TonerRemain = new OM('NzY=', 'TonerRemain', SN.TYPE.StaticValue, MODULE_DEVICE, 2);
+SN.DATA.printedPages= new OM('NDgw', 'printedPages', SN.TYPE.StaticValue, MODULE_DEVICE, 3);
+SN.DATA.aveCoverage = new OM('OA==', 'aveCoverage', SN.TYPE.StaticValue, MODULE_DEVICE, 4);
+SN.DATA.expectedPrintNum = new OM('Nzc2', 'expectedPrintNum', SN.TYPE.StaticValue, MODULE_DEVICE, 5);
+SN.DATA.drumType = new OM('RExCNTIyMA==', 'drumType', SN.TYPE.StaticValue, MODULE_DEVICE, 6);
+SN.DATA.drumRemain = new OM('OTg=', 'drumRemain', SN.TYPE.StaticValue, MODULE_DEVICE, 7);
+SN.DATA.drumPrintedNum = new OM('NDgw', 'drumPrintedNum', SN.TYPE.StaticValue, MODULE_DEVICE, 8);
+SN.DATA.omPowerOnRestart = new OM('NDE4', 'omPowerOnRestart', SN.TYPE.StaticValue, MODULE_POWER_RESTART, 9);
+SN.DATA.omPowerOnCount = new OM('NDI3', 'omPowerOnCount', SN.TYPE.StaticValue, MODULE_POWER_RESTART, 10);

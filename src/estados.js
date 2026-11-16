@@ -76,6 +76,13 @@ let enganchadoA = null;
 /** [{id, quitado}] lo más nuevo primero, para el diagnóstico. */
 let recordados = [];
 let oyentes = [];
+/**
+ * Lo que está levantado AHORA, para el monitoreo. `getStatusIdList` no sirve en este
+ * firmware (devuelve 'EINVALIDPARAM'), así que se lleva aquí con los avisos de
+ * poner y quitar. Sólo sabe lo que ha pasado desde que arrancó la app.
+ */
+let levantados = {};
+const MAX_LEVANTADOS = 40;
 
 function ns() {
     return (globalThis.pedk && pedk.device && pedk.device.status) || null;
@@ -133,6 +140,13 @@ function avisar(id, quitado) {
         recordados = recordados.slice(0, MAX_RECORDADOS);
     }
     console.log('[estado] ' + (quitado ? '-' : '+') + id);
+    if (quitado) {
+        delete levantados[id];
+    } else if (/^PEDK_SID_[EWF]_/.test(id) && Object.keys(levantados).length < MAX_LEVANTADOS) {
+        // Sólo errores, avisos y fallos: los I_ (informativos: "imprimiendo",
+        // "esperando hoja") van y vienen, y alguno no se retira nunca.
+        levantados[id] = true;
+    }
     // Los estados que se RETIRAN no se le cuentan a nadie: "ya no hay atasco" no es
     // algo que enseñar, y "ya no está enviando" confundiría más que ayudar.
     if (quitado) {
@@ -175,6 +189,11 @@ export function iniciar() {
     }
     console.log('[estado] canal de estados: ' + (escuchando() ? 'escuchando' : 'no se pudo'));
     return escuchando();
+}
+
+/** Los identificadores levantados ahora mismo (sin orden). */
+export function activos() {
+    return Object.keys(levantados);
 }
 
 /** Las pantallas de copia y escaneo se apuntan mientras están abiertas. */
