@@ -12,3 +12,4 @@ herramientas/usuarios.json
 # Monitor: lo que mandan las impresoras de los clientes y la contraseña.
 monitor/datos/
 monitor/datos-demo/
+.versiones-apartadas/

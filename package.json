@@ -6,11 +6,13 @@
   "description": "Imprimir solo con usuario y PIN en el panel, y contar lo que imprime cada persona",
   "icon": "./resources/media/icon/app_icon.bmp",
   "scripts": {
-    "build": "vite build && pedk-build && node herramientas/hacer-generador.mjs",
+    "build": "node herramientas/versiones.mjs apartar && vite build && pedk-build && node herramientas/hacer-generador.mjs && node herramientas/versiones.mjs devolver",
     "sign:dev": "pedk-sign --mode dev",
     "sign:prod": "pedk-sign --mode prod",
     "sign:hash": "pedk-sign --mode hash",
-    "test": "node test/run.mjs && node monitor/prueba.mjs"
+    "test": "node test/run.mjs && node monitor/prueba.mjs",
+    "sign:release": "node herramientas/firmar-release.mjs",
+    "paquete": "npm test && npm run build && npm run sign:dev && npm run sign:release"
   },
   "devDependencies": {
     "@xmldom/xmldom": "^0.9.12",
@@ -24,7 +26,7 @@
     "key": "./sign/6e6667db10b94ba48c9c11bed46f25b5.key"
   },
   "prod": {
-    "cert": "",
-    "sign": ""
+    "cert": "./sign/4823bce4734d4b37bf1ffed54dd4ca70.crt",
+    "key": "./sign/4823bce4734d4b37bf1ffed54dd4ca70.key"
   }
 }
