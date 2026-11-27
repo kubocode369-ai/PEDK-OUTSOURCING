@@ -8,7 +8,15 @@
  * Las clases de UI son de módulo (no por instancia): ui.js las toma una sola vez al
  * importarse, y el `instanceof` del ScreenCtrl tiene que reconocerlas en todos los casos.
  */
-class StyleSheet {}
+// Medido en la BM5220ADW (27-11-2026): text_color sólo vale como '0xRRGGBB' en MAYÚSCULAS.
+// Con minúsculas la app se cuelga al primer dibujo (no arranca) y con '#RRGGBB' se ignora.
+class StyleSheet {
+    get text_color() { return this._tc; }
+    set text_color(v) {
+        if (!/^0x[0-9A-F]{6}$/.test(v)) throw new Error('text_color no válido para el equipo: ' + v);
+        this._tc = v;
+    }
+}
 class Screen {}
 class Label {}
 class Button {}

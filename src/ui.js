@@ -10,15 +10,24 @@ import { guard } from './guard.js';
 
 const { Screen, Label, Button, StyleSheet } = pedk.ui.widget;
 
+// Formato medido en el equipo (27-11-2026): '0xRRGGBB' con letras en MAYÚSCULAS, como en la
+// referencia de StyleSheet. Con minúsculas ('0x1c1e23') la app se cuelga al primer dibujo y no
+// arranca; con '#RRGGBB' (lo que usan los ejemplos de Pantum) el equipo lo ignora y sale gris.
+// La prueba del panel rechaza cualquier otro formato.
 export const COLOR = {
-    texto: '#1c1e23',
-    suave: '#64656B',
-    tenue: '#8a8d94',
-    acento: '#288AE1',
-    ok: '#1a9c53',
-    aviso: '#d98a00',
-    peligro: '#c8102e',
+    texto: '0x1C1E23',
+    suave: '0x64656B',
+    tenue: '0x8A8D94',
+    acento: '0x288AE1',
+    ok: '0x1A9C53',
+    aviso: '0xD98A00',
+    peligro: '0xC8102E',
 };
+
+// Fondo de botón: NO existe en este equipo. bg_color (la referencia lo marca "Not supported
+// yet") se probó el 27-11-2026 en '0xRRGGBB' y en '#rrggbb': la app arranca pero el botón
+// sale gris igual. Lo único que da color es text_color. Un fondo sólo se podría hacer con
+// imágenes (Button.imgs), y se decidió no usarlas.
 
 /**
  * ÁMBITO DE IDS. Medido en la BM5220ADW (17-09-2026, Pedk1.log): el firmware NO
