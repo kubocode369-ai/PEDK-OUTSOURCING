@@ -84,12 +84,16 @@ export function normalizar(e) {
     const hora = e.start_time ? String(e.start_time) : '';
     const doc = e.filename && e.filename !== '-' ? String(e.filename) : null;
     const origen = [e.user_name, e.host_name].filter((x) => x && x !== 'Admin').join('@') || null;
+    const paginas = paginasDe(e);
+    // Con 0 páginas se guarda lo que trajo el equipo, para verlo en el log.
+    const crudo = paginas === 0 && e.param ? JSON.stringify(e.param).slice(0, 300) : null;
     return {
         clave: id + '|' + hora,
         id,
         tipo: tipoDe(e.type),
         estado: e.status ? String(e.status).replace('JOB_HISTORY_STATUS_', '') : null,
-        paginas: paginasDe(e),
+        paginas,
+        crudo,
         hora: hora || null,
         doc,
         origen,

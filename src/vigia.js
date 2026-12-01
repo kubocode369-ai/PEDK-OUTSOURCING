@@ -36,6 +36,19 @@ const ultimos = new Map();
 let armado = null;
 let resultadoCancelacion = null;
 
+/**
+ * COPIAS A DOBLE CARA (medido el 30-11-2026, Pedk1.log): el historial del equipo apunta
+ * una copia "2 a 2 caras" con `pages` = 0, aunque salió el papel (`[cuenta] #1 COPY 0
+ * pág. (COMPLETED)`). Los avisos del trabajo sí traen lo copiado: `c_pages` sube a 2
+ * mientras corre y se pone a 0 al terminar, junto con `c_copies` y `c_duplexs`
+ * ("DOUBLE_TO_DOUBLE"). Aquí se guarda lo máximo visto de cada copia y, al terminar,
+ * queda en una cola para que el conteo lo use cuando el historial dé 0.
+ */
+const copiasEnCurso = new Map();
+let copiasTerminadas = [];
+const COPIA_VIGENTE_MS = 5 * 60 * 1000;
+const MAX_COPIAS_GUARDADAS = 10;
+
 let alVolver = null;
 let mensaje = '';
 let colorMensaje = COLOR.suave;
@@ -70,6 +83,76 @@ export function disponible() {
         lista: !!(j && typeof j.getJobList === 'function'),
         cancela: !!(j && (typeof j.cancelJob === 'function' || typeof j.cancelJobByWoNum === 'function')),
     };
+}
+
+function seguirCopia(info, e) {
+    if (String(e.tipo).toUpperCase().indexOf('COPY') < 0) {
+        return;
+    }
+    const existia = copiasEnCurso.has(e.id);
+    const s = copiasEnCurso.get(e.id) || { paginas: 0, copias: 1, caras: '' };
+    const n = parseInt(leer(info, 'getCopyPageNum', 'c_pages'), 10);
+    const copias = parseInt(leer(info, 'getCopyCopies', 'c_copies'), 10);
+    const caras = leer(info, 'getCopyDuplex', 'c_duplexs');
+    if (n > s.paginas && n < 10000) {
+        s.paginas = n;
+    }
+    if (copias > 0 && copias < 1000) {
+        s.copias = copias;
+    }
+    if (/_TO_/.test(caras)) {
+        s.caras = caras;
+    }
+    const estado = String(e.estado);
+    if (estado.indexOf('Finish') >= 0) {
+        copiasEnCurso.delete(e.id);
+        if (existia) {
+            copiasTerminadas.push({ paginas: s.paginas, copias: s.copias, caras: s.caras, t: Date.now() });
+            if (copiasTerminadas.length > MAX_COPIAS_GUARDADAS) {
+                copiasTerminadas.shift();
+            }
+            console.log('[vigia] copia #' + e.id + ' terminada: ' + s.paginas + ' cara(s), '
+                + s.copias + ' copia(s), ' + (s.caras || 'caras ?'));
+        }
+        return;
+    }
+    if (estado.indexOf('Cancel') >= 0 || estado.indexOf('Abort') >= 0) {
+        copiasEnCurso.delete(e.id);
+        return;
+    }
+    copiasEnCurso.set(e.id, s);
+    if (copiasEnCurso.size > MAX_COPIAS_GUARDADAS) {
+        copiasEnCurso.delete(copiasEnCurso.keys().next().value);
+    }
+}
+
+/**
+ * La copia terminada más antigua que aún no se ha casado con el historial (o null).
+ * Se llama con CADA copia completada del historial, tenga páginas o no, para que la
+ * cola vaya al paso del historial.
+ */
+export function tomarCopiaTerminada(ahora) {
+    const t = ahora === undefined ? Date.now() : ahora;
+    copiasTerminadas = copiasTerminadas.filter((c) => t - c.t <= COPIA_VIGENTE_MS);
+    return copiasTerminadas.shift() || null;
+}
+
+/**
+ * Hojas de papel de una copia, desde las caras copiadas. Si la salida es a doble cara
+ * cada hoja lleva dos caras (redondeando hacia arriba por cada juego).
+ */
+export function hojasDeCopia(c) {
+    if (!c || !(c.paginas > 0)) {
+        return 0;
+    }
+    if (!/TO_DOUBLE$/.test(c.caras || '')) {
+        return c.paginas;
+    }
+    const copias = c.copias > 0 ? c.copias : 1;
+    if (c.paginas % copias === 0) {
+        return copias * Math.ceil(c.paginas / copias / 2);
+    }
+    return Math.ceil(c.paginas / 2);
 }
 
 /** Registra el listener. Se llama una vez al arrancar la app. */
@@ -122,6 +205,7 @@ export function anotar(origen, info) {
         console.log('[vigia] ' + origen + ' #' + e.id + ' wo=' + e.wo + ' tipo=' + e.tipo + ' estado=' + e.estado
             + ' usuario=' + e.usuario + ' doc=' + e.doc + ' pag=' + e.paginas);
     }
+    seguirCopia(info, e);
     aplicarGuardian(e);
     if (armado && nuevo && candidatoACancelar(e)) {
         cancelarPrueba(e);
@@ -324,6 +408,12 @@ function render() {
 }
 
 /** Solo para las pruebas. */
+/** Sólo pruebas: escucha al equipo nuevo del simulador sin perder el guardián. */
+export function _reengancharse() {
+    escuchando = false;
+    return iniciar();
+}
+
 export function _reiniciar() {
     escuchando = false;
     clavesAnotadas = false;
@@ -333,4 +423,6 @@ export function _reiniciar() {
     resultadoCancelacion = null;
     guardianFn = null;
     canceladosGuardian.clear();
+    copiasEnCurso.clear();
+    copiasTerminadas = [];
 }

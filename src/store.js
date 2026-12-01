@@ -67,6 +67,11 @@ function vacio() {
         maxContado: 0,
         /** false hasta la primera lectura del historial: lo anterior no se cuenta. */
         historialIniciado: false,
+        /**
+         * Impresión segura: qué hay en cada cajón del equipo (ver retencion.js). Se guarda
+         * para que, si la app se reinicia tras un cuelgue, no vuelva a abrir lo que la colgó.
+         */
+        retencion: retencionVacia(),
         ajustes: {
             /** 'sesion' (desbloquea al entrar) o 'retencion' (impresión confidencial). */
             modo: 'sesion',
@@ -248,6 +253,7 @@ function normalizar(d) {
     base.pisoVisto = Number(d.pisoVisto) > 0 ? Number(d.pisoVisto) : 0;
     base.maxContado = Number(d.maxContado) > 0 ? Number(d.maxContado) : 0;
     base.historialIniciado = !!d.historialIniciado;
+    base.retencion = normalizarRetencion(d.retencion);
     if (d.ajustes && typeof d.ajustes === 'object') {
         const a = d.ajustes;
         base.ajustes.modo = a.modo === 'retencion' ? 'retencion' : 'sesion';
@@ -278,7 +284,7 @@ function guardar() {
         return false;
     }
     const enFichero = guardarEnFichero();
-    const enMemoria = guardarEnMemoria();
+    const enMemoria = guardarEnMemoria(enFichero);
     if (!enFichero && !enMemoria) {
         console.log('[store] AVISO GRAVE: no se pudo guardar en ningún sitio');
         return false;
@@ -334,11 +340,35 @@ function paraMemoria() {
 
 /** El aviso de que la memoria no se deja releer se da una vez, no en cada guardado. */
 let avisadoRelectura = false;
+/** Ídem con el aviso de que los datos ya no caben en la memoria. */
+let avisadoTope = false;
 
-function guardarEnMemoria() {
+/**
+ * @param {boolean} hayFichero si el fichero de Object.save se acaba de guardar. Sólo
+ *   entonces se puede dejar la memoria sin escribir: si no, sería perder los datos.
+ */
+function guardarEnMemoria(hayFichero) {
     const s = ns();
     if (!s || typeof s.setUserDefinedData !== 'function') {
         return false;
+    }
+    // Lo que no cabe se guarda cortado y acaba colgando la app (ver MEMORIA_MAX_BYTES).
+    // Ni se escribe ni se relee: el fichero ya tiene los datos.
+    if (hayFichero) {
+        let largo = 0;
+        try {
+            largo = JSON.stringify({ [CLAVE]: paraMemoria() }).length;
+        } catch (e) {
+            largo = Infinity;
+        }
+        if (largo > config.MEMORIA_MAX_BYTES) {
+            if (!avisadoTope) {
+                avisadoTope = true;
+                console.log('[store] ' + largo + ' bytes no caben en la memoria del equipo (tope '
+                    + config.MEMORIA_MAX_BYTES + '): se guarda sólo en el fichero');
+            }
+            return false;
+        }
     }
     try {
         // Se respeta lo que haya de otras apps, pero sólo si se puede leer: si la
@@ -660,6 +690,52 @@ export function pinRestablecido() {
 /* ------------------------------------------------------------------ */
 /* Usuarios                                                             */
 /* ------------------------------------------------------------------ */
+
+function retencionVacia() {
+    /*
+     * listas: {cajón: {docs: [{usuario, item}], cola}}  lo que la app vio llegar a cada
+     *         cajón, en orden (la posición es la que pide el equipo para imprimir);
+     *         cola = puede haber detrás documentos que la app no vio llegar
+     * habitual: {usuario: cajón}  desde dónde mandó la última vez
+     * consultando: cajón al que una versión anterior estaba preguntando (o null)
+     */
+    return { listas: {}, habitual: {}, consultando: null };
+}
+
+function normalizarRetencion(r) {
+    const b = retencionVacia();
+    if (!r || typeof r !== 'object') {
+        return b;
+    }
+    if (r.listas && typeof r.listas === 'object') {
+        Object.keys(r.listas).slice(0, 300).forEach((k) => {
+            const v = r.listas[k];
+            if (!v || typeof v !== 'object') {
+                return;
+            }
+            const docs = (Array.isArray(v.docs) ? v.docs : []).slice(0, 200)
+                .filter((d) => d && d.item && d.usuario)
+                .map((d) => ({ usuario: String(d.usuario), item: String(d.item) }));
+            b.listas[k] = { docs, cola: !!v.cola };
+        });
+    }
+    if (r.habitual && typeof r.habitual === 'object') {
+        Object.keys(r.habitual).slice(0, 2000).forEach((u) => {
+            b.habitual[u] = String(r.habitual[u]);
+        });
+    }
+    b.consultando = r.consultando ? String(r.consultando) : null;
+    return b;
+}
+
+/** El estado de la impresión segura, para modificarlo en el sitio (luego guardarRetencion). */
+export function estadoRetencion() {
+    return cargar().retencion;
+}
+
+export function guardarRetencion() {
+    guardar();
+}
 
 export function normalizarUsuario(texto) {
     return String(texto || '').trim().toLowerCase();

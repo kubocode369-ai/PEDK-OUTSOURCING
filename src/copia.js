@@ -32,6 +32,19 @@ const ORIGENES = [
     { valor: 2, nombre: 'Alimentador' },
 ];
 const MAX_COPIAS = 99;
+/**
+ * DOBLE CARA (30-11-2026). `CopyMode` del SDK: 1 una cara -> una cara, 2 una -> dos,
+ * 3 dos -> una, 4 dos -> dos. Se ofrecen en el orden en que más se usan. Cada vez que
+ * se abre la pantalla vuelve a UNA cara, que es como se copió siempre. SIN PROBAR en
+ * el equipo cuando se escribió: si el firmware no acepta el parámetro el botón no sale
+ * (igual que el origen), y lo que contestó queda en el log (`COPY_PARAM_COPYMODE`).
+ */
+const CARAS = [
+    { valor: 1, nombre: '1 cara' },
+    { valor: 2, nombre: '1 a 2 caras' },
+    { valor: 4, nombre: '2 a 2 caras' },
+    { valor: 3, nombre: '2 a 1 cara' },
+];
 
 let alVolver = null;
 let copias = 1;
@@ -46,6 +59,9 @@ let iOrigen = 0;
  * pregunta una vez y se recuerda: si Pantum lo habilita, aparece sin tocar el código.
  */
 let soportaOrigen = null;
+let iCaras = 0;
+/** ¿Acepta el equipo `COPY_PARAM_COPYMODE`? Se pregunta como el origen. */
+let soportaCaras = null;
 let trabajo = null;
 /** 'listo' | 'copiando' */
 let estado = 'listo';
@@ -111,6 +127,27 @@ function preguntarOrigen() {
             + String((e && e.message) || e).slice(0, 30) + ')');
     }
     return soportaOrigen;
+}
+
+/** Pregunta UNA vez si el equipo acepta elegir las caras. No lanza nada al equipo. */
+function preguntarCaras() {
+    if (soportaCaras !== null) {
+        return soportaCaras;
+    }
+    const c = ns();
+    soportaCaras = false;
+    if (!c || typeof c.CopyMode !== 'function' || typeof c.CopyParameterSet !== 'function') {
+        console.log('[copia] doble cara: el equipo no trae CopyMode');
+        return soportaCaras;
+    }
+    try {
+        const r = new c.CopyParameterSet().addParameter(clave('COPY_PARAM_COPYMODE'), new c.CopyMode(1));
+        soportaCaras = r !== false;
+        console.log('[copia] doble cara: ' + (soportaCaras ? 'se puede elegir' : 'no (' + r + ')'));
+    } catch (e) {
+        console.log('[copia] doble cara: no (' + String((e && e.message) || e).slice(0, 30) + ')');
+    }
+    return soportaCaras;
 }
 
 function decir(texto, color) {
@@ -197,6 +234,9 @@ function copiar() {
     if (preguntarOrigen()) {
         ponerParametro(param, 'COPY_SCAN_SOURCE', 'CopyScanSource', ORIGENES[iOrigen].valor);
     }
+    if (preguntarCaras()) {
+        ponerParametro(param, 'COPY_PARAM_COPYMODE', 'CopyMode', CARAS[iCaras].valor);
+    }
 
     let job = null;
     try {
@@ -224,7 +264,8 @@ function copiar() {
     } catch (e) {
         r = 'lanzó ' + String((e && e.message) || e).slice(0, 40);
     }
-    console.log('[copia] start(' + copias + ' copia(s), origen ' + ORIGENES[iOrigen].nombre + ') -> ' + r);
+    console.log('[copia] start(' + copias + ' copia(s), origen ' + ORIGENES[iOrigen].nombre
+        + ', ' + CARAS[iCaras].nombre + ') -> ' + r);
     // 0 es "arrancó". Cualquier otra cosa es un no: el equipo está ocupado, sin papel,
     // o no acepta la orden. No se deja la pantalla esperando un aviso que no vendrá.
     if (r !== 0) {
@@ -277,15 +318,32 @@ function render() {
         repintar();
     }));
 
+    // Con el botón de caras, la fila del origen baja un poco y se estrecha.
+    const caras = preguntarCaras();
+    const yOrigen = caras ? 152 : 124;
+    if (caras) {
+        w.push(etiqueta('lcar', 24, 120, 120, 24, 'Caras', COLOR.texto));
+        w.push(boton('caras', 150, 110, 212, 38, CARAS[iCaras].nombre, COLOR.acento, () => {
+            // Con un trabajo en marcha no se cambia: ya salió con lo que se eligió.
+            if (estado !== 'listo') {
+                return;
+            }
+            iCaras = (iCaras + 1) % CARAS.length;
+            // Un original a doble cara sólo le puede dar la vuelta el alimentador.
+            decir(CARAS[iCaras].valor >= 3 ? 'Ponga las hojas en el alimentador de arriba.' : '',
+                COLOR.aviso);
+            repintar();
+        }));
+    }
     if (preguntarOrigen()) {
-        w.push(etiqueta('lo', 24, 134, 120, 24, 'Origen', COLOR.texto));
-        w.push(boton('origen', 150, 124, 212, 40, ORIGENES[iOrigen].nombre, COLOR.acento, () => {
+        w.push(etiqueta('lo', 24, yOrigen + 6, 120, 24, 'Origen', COLOR.texto));
+        w.push(boton('origen', 150, yOrigen, 212, caras ? 30 : 40, ORIGENES[iOrigen].nombre, COLOR.acento, () => {
             iOrigen = (iOrigen + 1) % ORIGENES.length;
             repintar();
         }));
     } else {
         // Sin elección: se dice de dónde va a leer, para que nadie deje la hoja donde no es.
-        w.push(etiqueta('lo', 24, 134, 440, 22,
+        w.push(etiqueta('lo', 24, caras ? 158 : 134, 440, 22,
             'Lee del alimentador si hay hojas; si no, del cristal.', COLOR.tenue));
     }
 
@@ -305,11 +363,14 @@ export function abrirCopia(volver) {
     // un firmware nuevo que ya acepte el origen enseña el botón sin reinstalar nada.
     soportaOrigen = null;
     preguntarOrigen();
+    soportaCaras = null;
+    preguntarCaras();
     if (estado !== 'copiando') {
         // La impresora es de todos: cada vez que se abre la pantalla se empieza de cero.
         // Si no, el siguiente se encuentra las 5 copias que puso el anterior.
         copias = 1;
         iOrigen = 0;
+        iCaras = 0;
         decir('', COLOR.suave);
     }
     mostrar('copia', render);

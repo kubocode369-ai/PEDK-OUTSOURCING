@@ -186,6 +186,24 @@ hablar(); console.log('· Los datos sobreviven a un reinicio'); silenciar();
     m.activar();
     store._recargar();
 
+    // 30-11-2026: con muchos usuarios lo que va a la memoria pasa del tope y el equipo
+    // lo guarda cortado (y se cuelga). Con el fichero bien, a la memoria no se escribe.
+    const grande = makePedk();
+    globalThis.pedk = grande.pedk;
+    store._recargar();
+    for (let i = 0; i < 30; i++) store.agregarUsuario('usuario' + i, String(1000 + i));
+    const enMemoria = grande.getStore().impresionPin;
+    store._recargar();
+    hablar();
+    check('con 30 usuarios no se escribe la memoria grande (sólo el fichero)',
+        !enMemoria || JSON.stringify(enMemoria).length <= config.MEMORIA_MAX_BYTES,
+        String(enMemoria && JSON.stringify(enMemoria).length));
+    check('y los 30 usuarios siguen ahí al recargar', store.usuarios().length === 30, String(store.usuarios().length));
+    silenciar();
+    globalThis.pedk = m.pedk;
+    m.activar();
+    store._recargar();
+
     // Si se pierde un sitio, el otro salva los datos. Los dos casos.
     m.borrarFicheros();
     store._recargar();
@@ -491,40 +509,81 @@ hablar(); console.log('· Cambiar de modo no puede dejar la impresora sorda'); s
 /* ------------------------------------------------------------------ */
 hablar(); console.log('· Retención'); silenciar();
 {
-    // Forma medida el 16-09-2026: el dueño es el usuario de Windows y cada trabajo lleva
-    // el Nombre del driver numerado. Dos personas comparten la cuenta "KuboC".
+    // El cajón es la cuenta de Windows y cada trabajo lleva el Nombre del driver numerado.
+    // KuboC y Sala sólo tienen cosas de ana; "Comun" (PC compartida) tiene de beto y de ana.
     equipo({ retencion: {
-        KuboC: [{ doc: 'Ana', pin: '4321' }, { doc: 'beto', pin: '5555' }, { doc: 'ana_1', pin: '4321' }],
+        KuboC: [{ doc: 'Ana', pin: '4321' }, { doc: 'ana_1', pin: '4321' }],
         Sala: [{ doc: 'ana_2', pin: '4321' }],
+        Comun: [{ doc: 'beto', pin: '5555' }, { doc: 'ana', pin: '4321' }],
     } });
+    store.agregarUsuario('ana', '4321');
+    store.agregarUsuario('beto', '5555');
+    // Lo que en el equipo se apunta al ver llegar cada documento (ver más abajo).
+    retencion._apuntar('KuboC', 'Ana', 2);
+    retencion._apuntar('Sala', 'ana', 1);
+    retencion._apuntar('Comun', 'beto', 1);
+    retencion._apuntar('Comun', 'ana', 1);
     hablar();
     const d = retencion.disponible();
-    check('esquiva la trampa de setJobId del firmware', d.ok && /sin trampa/.test(d.detalle), d.detalle);
-    check('lee los dueños que da el equipo como texto', retencion.nombresConTrabajos().join() === 'KuboC,Sala', retencion.nombresConTrabajos().join());
+    check('detecta la impresión segura', d.ok, d.detalle);
+    check('lee los cajones que da el equipo como texto', retencion.nombresConTrabajos().join() === 'KuboC,Sala,Comun',
+        retencion.nombresConTrabajos().join());
     check('parsea la lista con corchetes y comillas', retencion.parsearLista('["a.pdf","b c.doc"]').join('|') === 'a.pdf|b c.doc');
     check('reconoce los nombres numerados del equipo', retencion.esDe('ana_1', 'ana') && retencion.esDe('ANA', 'ana')
         && !retencion.esDe('anabel', 'ana') && !retencion.esDe('ana_x', 'ana'));
-    const j = retencion.trabajosDe('ana', '4321');
-    check('reúne los documentos de la persona desde cualquier cuenta de Windows',
-        j.map((x) => x.doc + '@' + x.dueno).join() === 'Ana@KuboC,ana_1@KuboC,ana_2@Sala', JSON.stringify(j));
-    check('no muestra los de otra persona de la misma cuenta', !j.some((x) => x.doc === 'beto'));
-    check('con otro PIN no abre nada', retencion.trabajosDe('ana', '1111').length === 0);
-    check('sin consultar antes no libera', !retencion.liberar(0).ok);
-    retencion.trabajosDe('ana', '4321');
-    const lib = retencion.liberar(1);
-    check('el resultado basura del firmware cuenta como éxito', lib.ok && mock.liberados.join() === 'ana_1', JSON.stringify(lib));
-    check('y se comprueba que ya no está retenido', retencion.sigueRetenido() === false);
+    const j = retencion.trabajosDe('ana');
+    check('reúne los documentos de la persona de todos sus cajones, también del mezclado',
+        j.map((x) => x.doc + '@' + x.dueno).join() === 'Ana@KuboC,Ana_1@KuboC,ana@Sala,ana@Comun', JSON.stringify(j));
+    check('y NUNCA pregunta al equipo con PIN (eso lo colgaba)', mock.colgados.length === 0, mock.colgados.join());
+    check('a quien no mandó nada no le sale nada', retencion.trabajosDe('carla').length === 0);
+    check('beto sólo ve lo suyo del cajón mezclado', retencion.trabajosDe('beto').map((x) => x.doc).join() === 'beto');
+    // ana imprime el suyo del cajón mezclado (posición 1, detrás del de beto).
+    retencion.trabajosDe('ana');
+    const lib = retencion.liberar(3);
+    check('imprime por posición en el cajón mezclado, sin colgar', lib.ok && mock.liberados.join() === 'ana'
+        && mock.colgados.length === 0, JSON.stringify(lib) + ' ' + mock.liberados.join());
+    check('hasta que aparece el trabajo queda pendiente', retencion.sigueRetenido());
+    // (aquí no hay vigía: el trabajo que sale se le pasa a mano, como haría la app)
+    check('al aparecer el trabajo de quien debía se confirma', retencion.trabajoImpreso('ana') === true && !retencion.sigueRetenido());
+    check('y se quita de la lista', retencion.trabajosDe('beto').length === 1
+        && retencion.trabajosDe('ana').map((x) => x.doc).join() === 'Ana,Ana_1,ana', JSON.stringify(store.estadoRetencion().listas));
+    retencion.liberar(0);
+    retencion.trabajoImpreso('Ana');
     check('tras liberar hay que volver a consultar', !retencion.liberar(0).ok);
-    check('la lista ya no trae el impreso', retencion.trabajosDe('ana', '4321').map((x) => x.doc).join() === 'Ana,ana_2');
+    // Lo de detrás sube un puesto: el segundo de KuboC (Ana_1) es ahora el primero.
+    const tras = retencion.trabajosDe('ana');
+    check('los de detrás suben un puesto', tras.map((x) => x.doc + '@' + x.dueno).join() === 'Ana_1@KuboC,ana@Sala', JSON.stringify(tras));
+    retencion.liberar(0);
+    retencion.trabajoImpreso('ana');
+    check('y se imprime el correcto en su nueva posición', mock.liberados.join() === 'ana,Ana,ana_1', mock.liberados.join());
+    // Un cajón que nunca se vio llenarse (de antes de arrancar) no enseña nada y se explica.
+    mock.llegaSeguro('Viejo', 'ana', '4321');   // llega sin que la app lo vea terminar (no hay vigía aquí)
+    const v = retencion.trabajosDe('carla');
+    check('lo que la app no vio llegar no se enseña y se explica', v.length === 0 && retencion.avisoConsulta() === 'cerrado',
+        retencion.avisoConsulta());
+    // Si sale otro documento del que se pidió, la lista de ese cajón deja de ser fiable.
+    store.estadoRetencion().listas.Sala.docs.unshift({ usuario: 'beto', item: 'fantasma' });
+    retencion.trabajosDe('beto');
+    retencion.liberar(0);   // pide "fantasma" (posición 0), el equipo imprime ana_2
+    retencion.trabajoImpreso('ana');
+    check('si sale otro nombre del pedido, ese cajón se cierra', store.estadoRetencion().listas.Sala.cola === true
+        && store.estadoRetencion().listas.Sala.docs.length === 0, JSON.stringify(store.estadoRetencion().listas.Sala));
+    // Una versión anterior murió preguntando a un cajón: al arrancar se cierra.
+    store.estadoRetencion().consultando = 'KuboC';
+    check('al arrancar tras morir preguntando, ese cajón se cierra', retencion.alArrancar() === 'KuboC'
+        && store.estadoRetencion().listas.KuboC.cola === true, JSON.stringify(store.estadoRetencion()));
     silenciar();
-
-    equipo({ retencion: { KuboC: [{ doc: 'x', pin: '4321' }] } });
-    const EJP = mock.pedk.jobs.print.EncryptJobPrint;
-    delete EJP.prototype.start;
-    hablar();
-    retencion.trabajosDe('x', '4321');
-    check('sin start() oficial, libera con la función nativa', retencion.liberar(0).ok && mock.liberados.join() === 'x', mock.liberados.join());
-    silenciar();
+    {
+        const web = await import('./.build/web.mjs');
+        web._reiniciar();
+        const ent = web.atenderRuta({ ruta: '/entrar', metodo: 'POST', datos: { pin: config.PIN_ADMIN_FABRICA } }, 1000);
+        const tok = (/name="s" value="([^"]+)"/.exec(ent.cuerpo) || [])[1];
+        const pag = tok ? web.atenderRuta({ ruta: '/sinlista', metodo: 'GET', datos: { s: tok } }, 2000) : null;
+        hablar();
+        check('la página de prueba de la web sale y cabe', !!pag && /Imprimir sin lista/.test(pag.cuerpo)
+            && Buffer.byteLength(pag.cuerpo) < config.WEB_MAX_BYTES, pag ? Buffer.byteLength(pag.cuerpo) + ' bytes' : 'sin token');
+        silenciar();
+    }
 
     equipo({ retencion: {}, retencionRota: true });
     hablar();
@@ -891,6 +950,29 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
         store.contadorDe('ana').escaneos === 0 && store.contadorDe('ana').copias === 0, JSON.stringify(store.contadorDe('ana')));
     silenciar();
 
+    // COPIA A DOBLE CARA (medido el 30-11-2026): el historial da 0 páginas; lo copiado
+    // llega en los avisos del trabajo (c_pages sube y vuelve a 0 al terminar).
+    mock.llegaTrabajo({ id: 71, tipo: 'COPY_NORMAL', estado: 'JBSts_Ready', copias: 1, caras: 'DOUBLE_TO_DOUBLE' });
+    mock.llegaTrabajo({ id: 71, estado: 'JBSts_Running', copiadas: 2 });
+    mock.llegaTrabajo({ id: 71, estado: 'JBSts_Finish', copiadas: 0, caras: '' });
+    mock.imprimir({ tipo: 'COPY', paginas: 0 });
+    await esperar(config.HISTORIAL_CON_SESION_MS + 700);
+    hablar();
+    check('una copia a doble cara (historial con 0 pág.) se cuenta: 2 caras = 1 hoja',
+        store.contadorDe('ana').copias === 1 && store.contadorDe('ana').paginasCopia === 1,
+        JSON.stringify(store.contadorDe('ana')));
+    silenciar();
+    // Una copia normal sigue contando lo del historial y no deja nada en la cola.
+    mock.llegaTrabajo({ id: 72, tipo: 'COPY_NORMAL', estado: 'JBSts_Ready', copias: 1, caras: 'SINGLE_TO_SINGLE' });
+    mock.llegaTrabajo({ id: 72, estado: 'JBSts_Running', copiadas: 1 });
+    mock.llegaTrabajo({ id: 72, estado: 'JBSts_Finish', copiadas: 0 });
+    mock.imprimir({ tipo: 'COPY', paginas: 1 });
+    await esperar(config.HISTORIAL_CON_SESION_MS + 700);
+    hablar();
+    check('una copia a una cara cuenta lo del historial', store.contadorDe('ana').copias === 2
+        && store.contadorDe('ana').paginasCopia === 2, JSON.stringify(store.contadorDe('ana')));
+    silenciar();
+
     mock.imprimir({ tipo: 'PRINT', paginas: 2 });
     mock.pulsar('terminar');
     hablar();
@@ -944,11 +1026,26 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
     // Modo retención de punta a punta: una sola identificación, en la app.
     // La persona se valida con su usuario y PIN de la app; en el driver puso ese usuario
     // como Nombre y ese PIN como Contraseña, desde la cuenta de Windows "KuboC".
-    equipo({ retencion: { KuboC: [{ doc: 'ric', pin: '1234' }, { doc: 'otro', pin: '9999' }, { doc: 'ric_1', pin: '1234' }] } });
+    equipo({ retencion: { KuboC: [] } });
+    vigia._reengancharse();   // los avisos de trabajos los da este equipo nuevo
     store.agregarUsuario('ric', '1234');
+    store.agregarUsuario('otro', '9999');
     mock.pulsar('modo');
     hablar();
     check('Ajustes pasa a modo retención', store.ajustes().modo === 'retencion', mock.textos());
+    silenciar();
+    // Llegan los documentos del PC; al guardarse cada uno se aprende desde qué dueño viene.
+    mock.llegaSeguro('KuboC', 'ric', '1234');
+    await esperar(config.SEGURO_GUARDADO_MS + 200);
+    mock.llegaSeguro('Sala', 'otro', '9999');
+    await esperar(config.SEGURO_GUARDADO_MS + 200);
+    mock.llegaSeguro('KuboC', 'ric', '1234', 'ric_1');
+    await esperar(config.SEGURO_GUARDADO_MS + 200);
+    hablar();
+    const listas = store.estadoRetencion().listas;
+    const items = (c) => (listas[c] ? listas[c].docs.map((x) => x.item).join() : '');
+    check('al llegar cada documento seguro se apunta al final de la lista de su cajón',
+        items('KuboC') === 'ric,ric_1' && items('Sala') === 'otro', JSON.stringify(listas));
     silenciar();
     mock.pulsar('salir');
     mock.pulsar('entrar');
@@ -975,9 +1072,81 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
     silenciar();
     mock.pulsar('terminar');
 
+    // EL CUELGUE DEL 01-12-2026: con alguien dentro llegó un documento de pvivar desde otra
+    // cuenta de Windows, pulsó Actualizar y la app preguntó a ese dueño con SU PIN.
+    store.agregarUsuario('pvivar', '2468');
+    mock.pulsar('entrar');
+    teclear('ric');
+    mock.pulsar('seguir');
+    teclear('1234'); mock.pulsar('OK');
+    mock.llegaSeguro('auxiliar', 'pvivar', '2468');
+    await esperar(config.SEGURO_GUARDADO_MS + 200);
+    mock.pulsar('actualizar');
+    hablar();
+    check('Actualizar con un documento de otra persona en otra cuenta: no pregunta con mi PIN',
+        mock.colgados.length === 0 && /ric · 1 documento/.test(mock.textos()), mock.colgados.join() + ' ' + mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
+    mock.pulsar('entrar');
+    teclear('pvivar');
+    mock.pulsar('seguir');
+    teclear('2468'); mock.pulsar('OK');
+    hablar();
+    check('y su dueño sí ve el documento', /pvivar · 1 documento/.test(mock.textos()) && mock.colgados.length === 0,
+        mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
+
+    // PC COMPARTIDA (lo que colgaba el equipo el 01-12-2026): luis manda desde KuboC, donde
+    // aún hay uno de ric. Con la lista propia cada uno ve lo suyo y lo imprime sin colgar.
+    store.agregarUsuario('luis', '1357');
+    store.agregarUsuario('marta', '8642');
+    // luis ya había impreso desde KuboC (su cajón de siempre).
+    store.estadoRetencion().habitual.luis = 'KuboC';
+    mock.llegaSeguro('KuboC', 'luis', '1357');
+    await esperar(config.SEGURO_GUARDADO_MS + 200);
+    mock.pulsar('entrar');
+    teclear('ric');
+    mock.pulsar('seguir');
+    teclear('1234'); mock.pulsar('OK');
+    hablar();
+    check('cajón mezclado: ric ve sólo lo suyo', mock.colgados.length === 0 && /ric · 1 documento/.test(mock.textos()),
+        mock.colgados.join() + ' ' + mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
+    mock.pulsar('entrar');
+    teclear('luis');
+    mock.pulsar('seguir');
+    teclear('1357'); mock.pulsar('OK');
+    hablar();
+    check('y luis ve el suyo', mock.colgados.length === 0 && /luis · 1 documento/.test(mock.textos()), mock.textos());
+    silenciar();
+    const antesLuis = mock.liberados.length;
+    mock.pulsar('r0');
+    await esperar(config.RETENCION_RELEER_MS + 300);
+    hablar();
+    check('luis imprime el suyo del cajón mezclado, sin colgar', mock.liberados.slice(antesLuis).join() === 'luis'
+        && mock.colgados.length === 0 && !/No se confirmó/.test(mock.textos()) && /luis · 0 documento/.test(mock.textos()),
+        mock.liberados.join() + ' ' + mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
+
+    // marta nunca imprimió y hay varios cajones con documentos: no se sabe a cuál fue.
+    mock.llegaSeguro('KuboC', 'marta', '8642');
+    await esperar(config.SEGURO_GUARDADO_MS + 200);
+    mock.pulsar('entrar');
+    teclear('marta');
+    mock.pulsar('seguir');
+    teclear('8642'); mock.pulsar('OK');
+    hablar();
+    check('llegada dudosa (varios cajones, primera vez): no se enseña, se explica y no cuelga', mock.colgados.length === 0
+        && /marta · 0 documento/.test(mock.textos()) && /no se pueden abrir/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('terminar');
     // Retención con "Copia: con PIN": al entrar se abre la copia y hay "Ir a copiar".
     equipo({ retencion: { KuboC: [{ doc: 'ric', pin: '1234' }] } });
     store.agregarUsuario('ric', '1234');
+    retencion._apuntar('KuboC', 'ric', 1);
     store.cambiarAjuste('modo', 'retencion');
     store.cambiarAjuste('bloquearCopia', true);
     (await import('./.build/acciones.mjs')).fijarBloqueo(true);
@@ -1017,9 +1186,11 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
     historial.detener();
 
     // Entrada con sólo PIN: la persona no escribe su usuario, el PIN dice quién es.
-    equipo({ retencion: { KuboC: [{ doc: 'ric', pin: '1234' }, { doc: 'eva', pin: '5678' }] } });
+    equipo({ retencion: { KuboC: [{ doc: 'ric', pin: '1234' }], Sala: [{ doc: 'eva', pin: '5678' }] } });
     store.agregarUsuario('ric', '1234');
     store.agregarUsuario('eva', '5678');
+    retencion._apuntar('KuboC', 'ric', 1);
+    retencion._apuntar('Sala', 'eva', 1);
     store.cambiarAjuste('modo', 'retencion');
     (await import('./.build/acciones.mjs')).fijarSoloPin(true);
     mock.pulsar('entrar');
@@ -1877,6 +2048,51 @@ hablar(); console.log('· Copiar desde la app'); silenciar();
     hablar();
     check('y el trabajo sale igual, sin ese parámetro', !!t2 && t2.param.COPY_PARAM_COPIES === 1
         && t2.param.COPY_SCAN_SOURCE === undefined, JSON.stringify(t2));
+    silenciar();
+    mock.copiaAvisa('JBSts_Finish');
+
+    // DOBLE CARA: botón que recorre los cuatro modos de CopyMode y viaja en el trabajo.
+    equipo({ trabajos: true, sinOrigenCopia: true });
+    copia.abrirCopia(() => {});
+    hablar();
+    check('la pantalla trae el botón de caras, empezando en una cara', /1 cara/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('caras');
+    hablar();
+    check('un toque: de una cara a doble cara', /1 a 2 caras/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('copiar');
+    const t3 = mock.arrancados[mock.arrancados.length - 1];
+    hablar();
+    check('el trabajo lleva COPY_PARAM_COPYMODE = 2', !!t3 && t3.param.COPY_PARAM_COPYMODE === 2, JSON.stringify(t3));
+    silenciar();
+    mock.pulsar('caras');
+    hablar();
+    check('con la copia en marcha no se cambian las caras', /1 a 2 caras/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.copiaAvisa('JBSts_Finish');
+    mock.pulsar('caras');
+    hablar();
+    check('original a doble cara: pide el alimentador', /2 a 2 caras/.test(mock.textos())
+        && /alimentador de arriba/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('caras');
+    mock.pulsar('caras');
+    hablar();
+    check('da la vuelta a los cuatro modos', /1 cara/.test(mock.textos()) && !/ a [12] cara/.test(mock.textos()), mock.textos());
+    silenciar();
+    mock.pulsar('caras');
+    copia.abrirCopia(() => {});
+    hablar();
+    check('al abrir de nuevo vuelve a una cara', /1 cara/.test(mock.textos()) && !/ a [12] cara/.test(mock.textos()), mock.textos());
+    silenciar();
+    equipo({ trabajos: true, sinOrigenCopia: true, sinCarasCopia: true });
+    copia.abrirCopia(() => {});
+    mock.pulsar('copiar');
+    const t4 = mock.arrancados[mock.arrancados.length - 1];
+    hablar();
+    check('sin soporte de caras no sale el botón y la copia sale igual', !/1 cara/.test(mock.textos())
+        && !!t4 && t4.param.COPY_PARAM_COPYMODE === undefined, mock.textos());
     silenciar();
     mock.copiaAvisa('JBSts_Finish');
 

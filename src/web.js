@@ -25,6 +25,7 @@ import { guard } from './guard.js';
 import * as store from './store.js';
 import * as acciones from './acciones.js';
 import * as cerradura from './cerradura.js';
+import * as retencion from './retencion.js';
 import { inflar } from './inflate.js';
 import { PLANTILLA_XLSX_B64 } from './plantilla.js';
 
@@ -614,6 +615,31 @@ function paginaCarpeta(token, msg) {
     ['ajustes', 'Ajustes']);
 }
 
+/**
+ * PRUEBA (01-12-2026): imprimir un documento retenido SIN pedir antes la lista con PIN,
+ * que es lo que cuelga el equipo con cajones mezclados. Ver retencion.imprimirSinLista.
+ */
+function paginaSinLista(token, msg, previo) {
+    const p = previo || {};
+    let filas = '';
+    try {
+        filas = retencion.ordenVisto().map((x) => '<tr><th>' + escapar(x.cajon) + '<td>'
+            + (x.nombres.map((n, i) => i + ' ' + escapar(n)).join(', ') || '-')
+            + (x.cola ? ' <b>+ otros que no vio llegar</b>' : '')).join('');
+    } catch (e) {
+        filas = '<tr><td>' + escapar(String((e && e.message) || e).slice(0, 60));
+    }
+    const campoT = (etiq, nombre, valor, size) => campo(etiq, '<input name="' + nombre + '" size="' + size + '" value="'
+        + escapar(valor === undefined ? '' : String(valor)) + '">');
+    return documento('Imprimir sin lista', token, 'ajustes', mensajeHtml(msg)
+        + panel('Cajones (orden que vio la app)', '<table>' + (filas || '<tr><td>No hay documentos guardados') + '</table>'
+            + '<p class="k">La app nunca pide la lista con PIN: imprime por posición.</p>')
+        + panel('Prueba', formulario(token, 'sinlista', campoT('Cajón', 'c', p.c, 16)
+            + campoT('Posición (0 = el primero)', 'i', p.i === undefined ? 0 : p.i, 4)
+            + campoT('Nombre del documento', 'd', p.d, 16)
+            + '<p><button class="p">Imprimir</button></p>')), ['ajustes', 'Ajustes']);
+}
+
 function paginaPinAdmin(token, msg) {
     return documento('PIN de administrador', token, 'ajustes', mensajeHtml(msg) + panel('Cambiar PIN',
         formulario(token, 'pinadmin', campo('PIN actual', campoPin('actual'))
@@ -868,6 +894,7 @@ function paginaCopia(token, msg) {
             + '<p><input type="file" id="f" accept=".json"></p>'
             + botonJs(token, 'copia-subir.js', 'subirCopia', 'p', 'Subir copia') + '<p id="e"></p>')
         + '<p class="k">La copia lleva los PIN (cifrados de forma débil): guárdela como confidencial.</p>'
+        + '<p>' + enlace(token, 'sinlista', '', 'Prueba: imprimir sin lista', 'b') + '</p>'
         + CARGA_JS,
     ['ajustes', 'Ajustes']);
 }
@@ -1194,6 +1221,20 @@ export function atenderRuta(p, ahora) {
             return html(paginaAjustes(token, anotar({ ok: true, texto: 'PIN de administrador cambiado. Vale ya también en el panel.' })));
         }
         return html(paginaPinAdmin(token, anotar(msg)));
+    }
+    if (p.ruta === '/sinlista' && !cambia) {
+        return html(paginaSinLista(token, null));
+    }
+    if (p.ruta === '/sinlista' && cambia) {
+        const c = String(d.c || '').trim();
+        const i = parseInt(d.i, 10);
+        const doc = String(d.d || '').trim();
+        if (!c || !doc || !(i >= 0)) {
+            return html(paginaSinLista(token, { ok: false, texto: 'Falta cajón, posición o nombre.' }, d));
+        }
+        const r = retencion.imprimirSinLista(c, i, doc);
+        return html(paginaSinLista(token, anotar({ ok: r.ok, texto: (r.ok ? 'Enviado' : 'Falló') + ' (respuesta: '
+            + r.detalle.slice(0, 40) + '). Mire si sale la hoja.' }), d));
     }
     if (p.ruta === '/cero' && cambia) {
         const t = store.totales();

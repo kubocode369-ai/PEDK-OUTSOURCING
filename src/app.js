@@ -381,7 +381,15 @@ function renderSesion() {
 }
 
 function cargarRetenidos() {
-    retenidos = retencion.trabajosDe(sesion.usuario(), sesion.pin());
+    retenidos = retencion.trabajosDe(sesion.usuario());
+}
+
+function textoSinDocumentos() {
+    const a = retencion.avisoConsulta();
+    if (a === 'cerrado') {
+        return 'Hay documentos guardados que no se pueden abrir';
+    }
+    return 'No tiene documentos en espera';
 }
 
 function renderRetenidos() {
@@ -392,8 +400,12 @@ function renderRetenidos() {
     w.push(etiqueta('t', 12, 8, 340, 24, recortar(sesion.usuario(), 18) + ' · ' + info.total + ' documento(s)', COLOR.texto));
     w.push(boton('terminar', 356, 4, 112, 36, 'Terminar', COLOR.peligro, () => terminar('boton')));
     if (info.total === 0) {
-        w.push(etiqueta('vacio', 12, 70, 456, 22, liberando ? 'Actualizando la lista…' : 'No tiene documentos en espera',
+        w.push(etiqueta('vacio', 12, 70, 456, 22, liberando ? 'Actualizando la lista…' : textoSinDocumentos(),
             COLOR.suave, 'center'));
+        // Lo que no se abre para no colgar el equipo se le explica a la persona.
+        if (!liberando && retencion.avisoConsulta()) {
+            w.push(etiqueta('vacio2', 12, 96, 456, 22, 'Reinicie la impresora y vuelva a enviar', COLOR.aviso, 'center'));
+        }
     }
     let y = 44;
     for (const j of info.items) {
@@ -511,6 +523,49 @@ function esNombreCitado(doc) {
     return s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"';
 }
 
+/**
+ * Sigue cada documento seguro que llega, para saber desde qué dueño lo manda cada
+ * persona (retencion.terminaSeguro). Sin eso no se le pueden pedir sus documentos.
+ */
+const segurosVistos = new Set();
+
+function seguirSeguro(e) {
+    if (store.ajustes().modo !== 'retencion' || String(e.tipo).indexOf('PRINT') < 0 || !esNombreCitado(e.doc)) {
+        return;
+    }
+    const estado = String(e.estado);
+    if (estado.indexOf('Finish') >= 0) {
+        if (segurosVistos.delete(e.id)) {
+            // Un respiro para que el equipo lo apunte en su lista.
+            setTimeout(guard('seguroGuardado', () => retencion.terminaSeguro(e.id)), config.SEGURO_GUARDADO_MS);
+        }
+        return;
+    }
+    if (estado.indexOf('Cancel') >= 0 || estado.indexOf('Abort') >= 0) {
+        segurosVistos.delete(e.id);
+        return;
+    }
+    if (!segurosVistos.has(e.id)) {
+        segurosVistos.add(e.id);
+        if (segurosVistos.size > 20) {
+            segurosVistos.delete(segurosVistos.values().next().value);
+        }
+        retencion.empiezaSeguro(e.id, e.doc);
+    }
+}
+
+/**
+ * Lo que la app mandó imprimir aparece como un trabajo normal (sin comillas): se comprueba
+ * que es de quien debía y se quita de la lista del cajón (retencion.trabajoImpreso).
+ */
+function seguirLiberado(e) {
+    if (store.ajustes().modo !== 'retencion' || String(e.tipo).indexOf('PRINT') < 0 || esNombreCitado(e.doc)
+        || !e.doc || !retencion.sigueRetenido()) {
+        return;
+    }
+    retencion.trabajoImpreso(e.doc);
+}
+
 function decidirGuardian(e) {
     const a = store.ajustes();
     if (a.modo !== 'retencion' || !a.bloqueoActivo) {
@@ -560,6 +615,19 @@ function alTrabajo(e) {
     if (baseJobId !== null && n !== null && n <= baseJobId) {
         return;
     }
+    // Copia a doble cara: el historial la apunta con 0 páginas (medido el 30-11-2026).
+    // Lo copiado se toma de los avisos del trabajo (vigia), que sí lo traen.
+    if (e.tipo === 'COPY' && e.estado === 'COMPLETED') {
+        const c = vigia.tomarCopiaTerminada();
+        if (!(e.paginas > 0) && c) {
+            const hojas = vigia.hojasDeCopia(c);
+            if (hojas > 0) {
+                console.log('[cuenta] #' + e.id + ' COPY: el historial da 0 pág.; el equipo copió '
+                    + c.paginas + ' cara(s) ' + (c.caras || '') + ' -> ' + hojas + ' hoja(s)');
+                e.paginas = hojas;
+            }
+        }
+    }
     // Un trabajo de impresión con 0 páginas es un seguro guardándose, no una hoja que salió.
     if (e.tipo === 'PRINT' && e.paginas === 0) {
         return;
@@ -567,7 +635,8 @@ function alTrabajo(e) {
     // Una copia o un escaneo cancelado sin una sola hoja tampoco cuenta: no salió nada
     // (05-10-2026: un escaneo a USB cancelado al instante salía como un escaneo más).
     if (!(e.paginas > 0)) {
-        console.log('[cuenta] #' + e.id + ' ' + e.tipo + ' 0 pág.' + (e.estado ? ' (' + e.estado + ')' : '') + ': no salió nada, no se cuenta');
+        console.log('[cuenta] #' + e.id + ' ' + e.tipo + ' 0 pág.' + (e.estado ? ' (' + e.estado + ')' : '') + ': no salió nada, no se cuenta'
+            + (e.crudo ? ' · equipo: ' + e.crudo : ''));
         return;
     }
     const quien = sesion.quienUsa();
@@ -660,6 +729,8 @@ function arrancar() {
     try { panel.setScreenBrightness(100); } catch (e) { /* noop */ }
     mostrar('inicio', renderInicio);   // dibujar SIEMPRE lo primero
     try { instalarRecuperacion(); } catch (e) { console.log('[arranque] recuperación: ' + (e && e.message)); }
+    // Si la app murió preguntando a un cajón de impresión segura, ese cajón queda vetado.
+    try { retencion.alArrancar(); } catch (e) { console.log('[arranque] retención: ' + (e && e.message)); }
 
     // Sin nadie dentro: bloquear si toca, o desbloquear lo que quedó de antes.
     try {
@@ -679,7 +750,11 @@ function arrancar() {
     try {
         vigia.iniciar();
         estados.iniciar();
-        vigia.guardian(decidirGuardian);
+        vigia.guardian((e) => {
+            seguirSeguro(e);
+            seguirLiberado(e);
+            return decidirGuardian(e);
+        });
     } catch (e) { console.log('[arranque] vigía: ' + (e && e.message)); }
     try {
         web.instalar();

@@ -27,6 +27,14 @@ export const config = {
      * y el guardián están parados. El espacio NO es el límite: 3000 cupieron.
      * A partir de AVISO se avisa en la web; en MAX ya no se deja crear más.
      */
+    /**
+     * Tope de lo que se manda a `setUserDefinedData` (la copia secundaria). MEDIDO el
+     * 30-11-2026 en el cliente (26 usuarios, ~5,2 KB): el equipo lo guarda CORTADO
+     * ("unexpected end of string") y la app se cuelga al rato ("失去响应", hasta con sólo
+     * crear usuarios). Con 3 usuarios (~1 KB) no pasa. Por encima de esto, si el fichero
+     * de Object.save se guardó, a la memoria no se le escribe nada.
+     */
+    MEMORIA_MAX_BYTES: 2000,
     USUARIOS_AVISO: 500,
     USUARIOS_MAX: 1000,
 
@@ -77,6 +85,8 @@ export const config = {
 
     /** Tras liberar un documento retenido, espera antes de volver a pedir la lista. */
     RETENCION_RELEER_MS: 5000,
+    /** Tras guardarse un documento seguro, espera antes de mirar en qué dueño quedó. */
+    SEGURO_GUARDADO_MS: 1500,
 
 
     /** Duración del modo "probar cerradura" del diagnóstico. */

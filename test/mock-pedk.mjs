@@ -269,6 +269,8 @@ export function makePedk(opts = {}) {
         getJobId: () => t.id, getWoNum: () => t.wo, getJobType: () => t.tipo,
         getJobState: () => t.estado, getUserName: () => t.usuario || '', getDocumentName: () => t.doc || '',
         getPrintPageNum: () => t.hechas || 0, getPrintPageTotalNum: () => t.paginas || 0,
+        getCopyPageNum: () => t.copiadas || 0, getCopyCopies: () => t.copias || 0,
+        getCopyDuplex: () => t.caras || '',
     });
     const jobctl = {
         getJobHistoryList: () => historial.map((e) => ({ ...e, param: { ...e.param } })),
@@ -299,10 +301,14 @@ export function makePedk(opts = {}) {
      */
     const print = { PrintParameterSet: class {} };
     const liberados = [];
+    /** Preguntas con un PIN que no abre nada: en el equipo NO VUELVEN (01-12-2026). */
+    const colgados = [];
+    let llegaSeguro = () => { throw new Error('el equipo no tiene retención'); };
     if (opts.retencion) {
         // {dueño (usuario de Windows): [{doc (Nombre del driver, numerado), pin}]}
         const r = opts.retencion;
         const lista = (s) => '[' + s.map((x) => '"' + x + '"').join(',') + ']';
+        let idImpreso = 900;
         const visibles = (dueno, pin) => (r[dueno] || []).filter((t) => t.pin === pin);
         class PesfPrintJob {
             constructor() { this.idNativo = 0; }
@@ -313,13 +319,27 @@ export function makePedk(opts = {}) {
                 this.setJobId(0);
             }
             getUserNameList() { return lista(Object.keys(r).filter((k) => r[k].length > 0)); }
-            getEncryptJobList(dueno, pin) { return lista(visibles(dueno, pin).map((t) => t.doc)); }
+            getEncryptJobList(dueno, pin) {
+                // MEDIDO 30-11/01-12-2026: con UN documento de otro PIN en el cajón, no vuelve.
+                const v = visibles(dueno, pin);
+                if ((r[dueno] || []).some((t) => t.pin !== pin)) {
+                    colgados.push(dueno + '/' + pin);
+                    throw new Error('COLGADO: el equipo no contesta (PIN que no es)');
+                }
+                return lista(v.map((t) => t.doc));
+            }
             EncryPrint_start(no, param, cuota, dueno, doc) {
-                const i = (r[dueno] || []).findIndex((t) => t.doc === doc);
-                if (i < 0) return -1;
-                liberados.push(doc);
-                r[dueno].splice(i, 1);
-                return -2.2093146182312478e-95;   // lo que devolvió el equipo el 16-09-2026, e imprimió
+                // MEDIDO 01-12-2026: imprime por POSICIÓN, sin PIN y sin listar antes; los de
+                // detrás suben un puesto; el trabajo sale con el Nombre sin numerar.
+                const t = (r[dueno] || [])[no];
+                if (!t) return -1;
+                liberados.push(t.doc);
+                r[dueno].splice(no, 1);
+                const id = idImpreso++;
+                const nombre = t.doc.replace(/_\d+$/, '');
+                llegaTrabajo({ id, tipo: 'PRINT', estado: 'JBSts_Ready', doc: nombre });
+                llegaTrabajo({ id, estado: 'JBSts_Finish' });
+                return -4.418743535201624e-95;   // lo que devolvió el equipo el 01-12-2026, e imprimió
             }
         }
         class EncryptJobPrint extends PesfPrintJob {
@@ -340,6 +360,15 @@ export function makePedk(opts = {}) {
             }
         }
         print.EncryptJobPrint = EncryptJobPrint;
+        let idSeguro = 500;
+        /** Llega un documento seguro: avisos con el Nombre entre comillas y queda en `dueno`. */
+        llegaSeguro = (dueno, nombre, pin, guardadoComo) => {
+            const id = idSeguro++;
+            llegaTrabajo({ id, tipo: 'PRINT', estado: 'JBSts_Ready', doc: '"' + nombre + '"' });
+            llegaTrabajo({ id, estado: 'JBSts_Running' });
+            (r[dueno] = r[dueno] || []).push({ doc: guardadoComo || nombre, pin });
+            llegaTrabajo({ id, estado: 'JBSts_Finish' });
+        };
     }
 
     /* ---- copia, escaneo y cuotas ---- */
@@ -412,6 +441,7 @@ export function makePedk(opts = {}) {
                 // La BM5220ADW lanza EOPNOTSUPP con COPY_SCAN_SOURCE (medido 25-09-2026):
                 // con `equipo({ sinOrigenCopia: true })` se imita ese firmware.
                 if (opts.sinOrigenCopia && String(k) === 'COPY_SCAN_SOURCE') throw new TypeError('EOPNOTSUPP');
+                if (opts.sinCarasCopia && String(k) === 'COPY_PARAM_COPYMODE') throw new TypeError('EOPNOTSUPP');
                 this.puestos[String(k)] = v && v.valor !== undefined ? v.valor : v;
                 return true;
             }
@@ -486,6 +516,8 @@ export function makePedk(opts = {}) {
         /** El equipo avisa de un cambio de estado del último trabajo (JBSts_Running…). */
         copiaAvisa: (estado) => { if (ultimo) ultimo.avisar(estado); },
         liberados,
+        colgados,
+        llegaSeguro: (...a) => llegaSeguro(...a),
         cancelados,
         llegaTrabajo,
         getStore: () => store,
