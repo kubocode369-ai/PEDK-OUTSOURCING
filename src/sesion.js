@@ -43,7 +43,14 @@ function duracionMs() {
  */
 function queBloquear() {
     const a = store.ajustes();
-    return { impresion: a.modo !== 'retencion', copia: a.bloquearCopia, escaneo: a.bloquearEscaneo };
+    return {
+        // Impresión por PC: la red se queda abierta (se cuenta por el nombre de la PC) y
+        // sólo el cable USB pide PIN. Ver store.impresionPorPc.
+        impresion: a.modo === 'sesion' && !store.impresionPorPc(),
+        usb: a.modo === 'sesion',
+        copia: a.bloquearCopia,
+        escaneo: a.bloquearEscaneo,
+    };
 }
 
 /**
@@ -103,8 +110,8 @@ export function reposo() {
          * así que el PC no podía mandar nada más: los documentos nuevos no llegaban a
          * la impresora y la lista salía vacía. El bloqueo tiene que ser declarativo.
          */
-        const reabrir = { impresion: !que.impresion, copia: !que.copia, escaneo: !que.escaneo };
-        if (reabrir.impresion || reabrir.copia || reabrir.escaneo) {
+        const reabrir = { impresion: !que.impresion, usb: !que.usb, copia: !que.copia, escaneo: !que.escaneo };
+        if (reabrir.impresion || reabrir.usb || reabrir.copia || reabrir.escaneo) {
             cerradura.abrir(reabrir);
         }
         const r = cerradura.cerrar(que);

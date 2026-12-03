@@ -570,20 +570,137 @@ hablar(); console.log('· Retención'); silenciar();
         && store.estadoRetencion().listas.Sala.docs.length === 0, JSON.stringify(store.estadoRetencion().listas.Sala));
     // Una versión anterior murió preguntando a un cajón: al arrancar se cierra.
     store.estadoRetencion().consultando = 'KuboC';
+    // (Si además la impresora ya no tiene ese cajón, su lista se borra: vacío no hace falta vetarlo.)
     check('al arrancar tras morir preguntando, ese cajón se cierra', retencion.alArrancar() === 'KuboC'
-        && store.estadoRetencion().listas.KuboC.cola === true, JSON.stringify(store.estadoRetencion()));
+        && (store.estadoRetencion().listas.KuboC ? store.estadoRetencion().listas.KuboC.cola === true
+            : retencion.nombresConTrabajos().indexOf('KuboC') < 0), JSON.stringify(store.estadoRetencion()));
     silenciar();
+    // 01-12-2026 (cliente, usuario "seguridad"): mandó 6 documentos seguidos y luego 3; la
+    // lista se quedó corta y al final salió "Hay documentos guardados que no se pueden abrir".
+    // Los avisos se solapan: el 2º empieza antes de que el 1º se termine de guardar, así
+    // que tampoco había visto el cajón y, al guardarse, lo daba por "nuevo" y lo vaciaba.
+    equipo({ retencion: {} });
+    store.agregarUsuario('seguridad', '1111');
+    const nombreSeg = (i) => (i ? 'seguridad_' + i : 'seguridad');
+    retencion.trabajosDe('seguridad');   // la app ya conoce los cajones (vacío)
+    const preguntasAntes = consola.filter((x) => /getUserNameList/.test(x)).length;
+    for (let i = 0; i < 6; i++) {
+        retencion.empiezaSeguro(700 + i, '"seguridad"');
+    }
+    for (let i = 0; i < 5; i++) {
+        mock.llegaSeguro('PCseg', 'seguridad', '1111', nombreSeg(i));
+        retencion.terminaSeguro(700 + i);
+    }
+    const enTanda = retencion.trabajosDe('seguridad');
+    const preguntasEnTanda = consola.filter((x) => /getUserNameList/.test(x)).length - preguntasAntes;
+    hablar();
+    // 01-12-2026: 20 de golpe colgaban la impresora entera si la app le preguntaba mientras llegaban.
+    check('mientras llega una tanda, la app NO pregunta nada al equipo (eso lo colgaba)',
+        preguntasEnTanda === 0 && enTanda.length === 0 && retencion.avisoConsulta() === 'llegando', preguntasEnTanda + ' preguntas');
+    check('y a quien entra se le dice que están llegando, no que no se pueden abrir',
+        retencion.avisoConsulta() === 'llegando');
+    silenciar();
+    mock.llegaSeguro('PCseg', 'seguridad', '1111', nombreSeg(5));
+    retencion.terminaSeguro(705);
+    hablar();
+    check('con el último de la tanda, UNA sola pregunta coloca los 6',
+        consola.filter((x) => /getUserNameList/.test(x)).length - preguntasAntes === 1
+        && retencion.trabajosDe('seguridad').length === 6, JSON.stringify(store.estadoRetencion().listas));
+    silenciar();
+    // Y luego 3 más, de uno en uno.
+    for (let i = 6; i < 9; i++) {
+        retencion.empiezaSeguro(700 + i, '"seguridad"');
+        mock.llegaSeguro('PCseg', 'seguridad', '1111', nombreSeg(i));
+        retencion.terminaSeguro(700 + i);
+    }
+    hablar();
+    const seg = retencion.trabajosDe('seguridad');
+    check('documentos que llegan solapados: se apuntan todos, ninguno borra a los anteriores',
+        seg.map((x) => x.doc).join() === [0, 1, 2, 3, 4, 5, 6, 7, 8].map(nombreSeg).join() && retencion.avisoConsulta() === null,
+        JSON.stringify(store.estadoRetencion().listas));
+    silenciar();
+    mock.liberados.length = 0;
+    for (let i = 0; i < 9; i++) {
+        retencion.trabajosDe('seguridad');
+        retencion.liberar(0);
+        retencion.trabajoImpreso('seguridad');
+    }
+    hablar();
+    check('y salen los 9 en orden, sin aviso de documentos que no se pueden abrir',
+        mock.liberados.join() === [0, 1, 2, 3, 4, 5, 6, 7, 8].map(nombreSeg).join()
+        && retencion.trabajosDe('seguridad').length === 0 && retencion.avisoConsulta() === null,
+        mock.liberados.join() + ' / ' + retencion.avisoConsulta());
+    silenciar();
+    // Dos personas mezcladas en una tanda: eva manda desde su cajón de siempre (Sala, que ya
+    // existe) y luis desde una PC nueva (cajón nuevo). Cada uno queda en el suyo, en orden.
+    equipo({ retencion: { Sala: [{ doc: 'eva', pin: '2222' }] } });
+    store.agregarUsuario('eva', '2222');
+    store.agregarUsuario('luis', '3333');
+    retencion._apuntar('Sala', 'eva', 1);
+    store.estadoRetencion().habitual.eva = 'Sala';
+    retencion.trabajosDe('eva');
+    retencion.empiezaSeguro(800, '"eva"');
+    retencion.empiezaSeguro(801, '"luis"');
+    retencion.empiezaSeguro(802, '"eva"');
+    mock.llegaSeguro('Sala', 'eva', '2222', 'eva_1');
+    mock.llegaSeguro('PCluis', 'luis', '3333');
+    mock.llegaSeguro('Sala', 'eva', '2222', 'eva_2');
+    retencion.terminaSeguro(800);
+    retencion.terminaSeguro(801);
+    retencion.terminaSeguro(802);
+    hablar();
+    check('tanda mezclada: cada persona queda en su cajón y en orden',
+        retencion.trabajosDe('eva').map((x) => x.doc + '@' + x.dueno).join() === 'eva@Sala,eva_1@Sala,eva_2@Sala'
+        && retencion.trabajosDe('luis').map((x) => x.doc + '@' + x.dueno).join() === 'luis@PCluis',
+        JSON.stringify(store.estadoRetencion().listas));
+    silenciar();
+    // Un documento que se cancela a medias no deja la tanda esperando para siempre.
+    retencion.empiezaSeguro(810, '"luis"');
+    retencion.empiezaSeguro(811, '"luis"');
+    mock.llegaSeguro('PCluis', 'luis', '3333', 'luis_1');
+    retencion.terminaSeguro(810);
+    retencion.cancelaSeguro(811);
+    hablar();
+    check('si uno de la tanda se cancela, los demás se colocan igual',
+        !retencion.llegando() && retencion.trabajosDe('luis').length === 2, JSON.stringify(store.estadoRetencion().listas));
+    silenciar();
+
+    // 03-12-2026: ccueva mandó 9 documentos con la app en modo SESIÓN (no los sigue); luego se
+    // pasó a retención y llegaron 30 de kubo. La app no sabía que "User" era de antes y los dio
+    // por dudosos. Al pasar a retención ahora pregunta qué cajones hay.
     {
-        const web = await import('./.build/web.mjs');
-        web._reiniciar();
-        const ent = web.atenderRuta({ ruta: '/entrar', metodo: 'POST', datos: { pin: config.PIN_ADMIN_FABRICA } }, 1000);
-        const tok = (/name="s" value="([^"]+)"/.exec(ent.cuerpo) || [])[1];
-        const pag = tok ? web.atenderRuta({ ruta: '/sinlista', metodo: 'GET', datos: { s: tok } }, 2000) : null;
+        const acc = await import('./.build/acciones.mjs');
+        equipo({ retencion: { User: [{ doc: 'ccueva', pin: '3333' }, { doc: 'ccueva_1', pin: '3333' }] } });
+        retencion._reiniciar();
+        store.estadoRetencion().listas = {};
+        store.agregarUsuario('kubo', '1234');
+        store.cambiarAjuste('modo', 'sesion');
+        acc.fijarModo('retencion');
+        for (let i = 0; i < 5; i++) retencion.empiezaSeguro(900 + i, '"kubo"');
+        for (let i = 0; i < 5; i++) {
+            mock.llegaSeguro('KuboC', 'kubo', '1234', i ? 'kubo_' + i : 'kubo');
+            retencion.terminaSeguro(900 + i);
+        }
         hablar();
-        check('la página de prueba de la web sale y cabe', !!pag && /Imprimir sin lista/.test(pag.cuerpo)
-            && Buffer.byteLength(pag.cuerpo) < config.WEB_MAX_BYTES, pag ? Buffer.byteLength(pag.cuerpo) + ' bytes' : 'sin token');
+        const k = retencion.trabajosDe('kubo');
+        check('lo enviado antes de pasar a retención no hace dudar: la tanda nueva va a su cajón',
+            k.length === 5 && k.every((x) => x.dueno === 'KuboC') && store.estadoRetencion().listas.User.cola === true,
+            JSON.stringify(store.estadoRetencion().listas));
         silenciar();
     }
+
+    // 03-12-2026: un reinicio de la IMPRESORA vacía sus cajones, pero las listas de la app
+    // se guardan. Al arrancar se pregunta una vez y se borran las de cajones que ya no están.
+    equipo({ retencion: { PCana: [{ doc: 'eva', pin: '2222' }] } });
+    store.estadoRetencion().listas = {};
+    retencion._apuntar('User', 'ccueva', 2);     // de antes del reinicio: User ya no existe
+    retencion._apuntar('PCana', 'eva', 1);       // éste sigue en la impresora
+    retencion.alArrancar();
+    hablar();
+    check('al arrancar se borran las listas de cajones que la impresora ya no tiene, y no las demás',
+        !store.estadoRetencion().listas.User && store.estadoRetencion().listas.PCana.docs.length === 1,
+        JSON.stringify(store.estadoRetencion().listas));
+    silenciar();
 
     equipo({ retencion: {}, retencionRota: true });
     hablar();
@@ -737,9 +854,11 @@ hablar(); console.log('· Vigía de trabajos'); silenciar();
     mock.llegaTrabajo({ id: 30, tipo: 'PRINT', estado: 'JBSts_Ready' });
     mock.llegaTrabajo({ id: 30, tipo: 'PRINT', estado: 'JBSts_Running' });
     hablar();
-    check('un trabajo nuevo lee la lista una sola vez', lecturas === 1, lecturas);
-    check('y anota el tipo fino que dé la lista',
-        vigia.ultimosEventos().some((x) => x.id === '30' && x.origen === 'lista' && x.tipo === 'PRINT_ENCRYPT'),
+    // 03-12-2026: leer la lista con cada trabajo coincidía con todos los cuelgues de ráfaga.
+    check('un trabajo nuevo NO lee la lista del equipo (coincidía con los cuelgues)', lecturas === 0, lecturas);
+    check('y la lista se sigue pudiendo leer a mano',
+        vigia.leerLista() === 1 && lecturas === 1
+        && vigia.ultimosEventos().some((x) => x.id === '30' && x.origen === 'lista' && x.tipo === 'PRINT_ENCRYPT'),
         JSON.stringify(vigia.ultimosEventos()));
     silenciar();
     vigia._reiniciar();
@@ -778,6 +897,20 @@ hablar(); console.log('· Guardián: sólo se imprime con usuario y PIN'); silen
     mock.llegaTrabajo({ id: 4, wo: 1, tipo: 'PRINT', estado: 'JBSts_Ready', doc: 't' });
     hablar();
     check('deja pasar el documento liberado por la app', !mock.cancelados.includes(4));
+    silenciar();
+    // 04-12-2026: la ventana se cierra mientras el documento liberado aún imprime (largo, o
+    // esperando a otro). Antes el siguiente aviso de avance lo CANCELABA a mitad.
+    ventana = false;
+    mock.llegaTrabajo({ id: 4, wo: 1, estado: 'JBSts_Running', paginas: 4 });
+    mock.llegaTrabajo({ id: 4, wo: 1, estado: 'JBSts_Finish', paginas: 12 });
+    hablar();
+    check('un documento ya permitido no se cancela cuando se cierra la ventana', !mock.cancelados.includes(4),
+        JSON.stringify(mock.cancelados));
+    silenciar();
+    // Y uno nuevo que llegue fuera de la ventana sí se cancela, como siempre.
+    mock.llegaTrabajo({ id: 5, wo: 2, tipo: 'PRINT', estado: 'JBSts_Ready', doc: 'Otro sin PIN.docx' });
+    hablar();
+    check('lo que llega fuera de la ventana se sigue cancelando', mock.cancelados.includes(5));
     silenciar();
     vigia._reiniciar();
 }
@@ -1023,6 +1156,68 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
         !store.ajustes().bloqueoActivo && Object.values(mock.switches).every((v) => v === 'FUNC_SW_ON'));
     silenciar();
 
+    // IMPRESIÓN CONTADA POR PC (02-12-2026): la impresión segura cuelga la impresora en
+    // ráfagas, así que se imprime normal y se cuenta por el nombre de la PC que trae el
+    // historial ("ptDESKTOP-PKLEIH9", medido en tres PCs). Copia, escaneo y USB, con PIN.
+    {
+        const acc = await import('./.build/acciones.mjs');
+        const copiaAntes = store.ajustes().bloquearCopia;
+        store.agregarUsuario('pbecerra', '5555');
+        acc.fijarBloqueo(true);
+        acc.fijarBloqueoCopia(true);
+        const r = acc.fijarImpresionPorPc(true);
+        hablar();
+        check('por PC: la red queda abierta y el USB y la copia cerrados',
+            r.ok && mock.switches.FUNC_T_NET_PRINT === 'FUNC_SW_ON' && mock.switches.FUNC_T_USBPORT_PRINT === 'FUNC_SW_OFF'
+            && mock.switches.FUNC_T_COPY === 'FUNC_SW_OFF', JSON.stringify(mock.switches) + ' ' + r.texto);
+        check('el nombre de la PC se guarda sin el "pt" del driver',
+            store.asignarPc('ptDESKTOP-PKLEIH9', 'pbecerra').pc === 'DESKTOP-PKLEIH9' && store.usuarioDePc('ptdesktop-pkleih9') === 'pbecerra');
+        check('no se asigna una PC a un usuario que no existe', !store.asignarPc('PC-X', 'nadie').ok);
+        silenciar();
+        sesion.abrir('ana', '4321');   // ana está haciendo copias con su sesión abierta
+        const antes = (q) => store.contadorDe(q);
+        const [a0, p0, s0] = [antes('ana'), antes('pbecerra'), antes(store.SIN_SESION)];
+        mock.imprimir({ tipo: 'PRINT', paginas: 2, host: 'ptDESKTOP-PKLEIH9' });
+        mock.imprimir({ tipo: 'PRINT', paginas: 1, host: 'ptDESKTOP-0EJLGKE' });
+        mock.imprimir({ tipo: 'PRINT', paginas: 4 });          // sin PC: USB o panel
+        mock.imprimir({ tipo: 'COPY', paginas: 3 });
+        await esperar(config.HISTORIAL_CON_SESION_MS + 700);
+        const [a1, p1, s1] = [antes('ana'), antes('pbecerra'), antes(store.SIN_SESION)];
+        hablar();
+        check('lo de una PC asignada se le cuenta a su dueño aunque otro tenga la sesión',
+            p1.impresiones - p0.impresiones === 1 && p1.paginas - p0.paginas === 2, JSON.stringify(p1));
+        check('lo de una PC sin asignar va a "sin sesión", no a quien está dentro',
+            s1.impresiones - s0.impresiones === 1 && s1.paginas - s0.paginas === 1, JSON.stringify(s1));
+        check('lo que no trae PC (USB, panel) y la copia son de quien tiene la sesión',
+            a1.impresiones - a0.impresiones === 1 && a1.paginas - a0.paginas === 4 && a1.copias - a0.copias === 1, JSON.stringify(a1));
+        check('la PC sin asignar aparece la primera para asignarla',
+            store.pcs()[0].pc === 'DESKTOP-0EJLGKE' && store.pcs()[0].usuario === null && store.pcs()[0].veces === 1,
+            JSON.stringify(store.pcs()));
+        silenciar();
+        sesion.cerrar('prueba');
+        hablar();
+        check('al cerrar la sesión la red sigue abierta y la copia y el USB vuelven a cerrarse',
+            mock.switches.FUNC_T_NET_PRINT === 'FUNC_SW_ON' && mock.switches.FUNC_T_USBPORT_PRINT === 'FUNC_SW_OFF'
+            && mock.switches.FUNC_T_COPY === 'FUNC_SW_OFF', JSON.stringify(mock.switches));
+        silenciar();
+        acc.fijarImpresionPorPc(false);
+        hablar();
+        check('quitar "por PC" vuelve a pedir PIN para imprimir desde PC',
+            mock.switches.FUNC_T_NET_PRINT === 'FUNC_SW_OFF' && !store.impresionPorPc());
+        silenciar();
+        // Sin "por PC", lo de una PC asignada vuelve a ser de quien tenga la sesión.
+        sesion.abrir('ana', '4321');
+        const a2 = antes('ana');
+        mock.imprimir({ tipo: 'PRINT', paginas: 1, host: 'ptDESKTOP-PKLEIH9' });
+        await esperar(config.HISTORIAL_CON_SESION_MS + 700);
+        sesion.cerrar('prueba');
+        hablar();
+        check('sin "por PC" se cuenta como siempre, a quien tiene la sesión', antes('ana').paginas - a2.paginas === 1);
+        silenciar();
+        acc.desbloquearTodo();
+        store.cambiarAjuste('bloquearCopia', copiaAntes);
+    }
+
     // Modo retención de punta a punta: una sola identificación, en la app.
     // La persona se valida con su usuario y PIN de la app; en el driver puso ese usuario
     // como Nombre y ese PIN como Contraseña, desde la cuenta de Windows "KuboC".
@@ -1130,6 +1325,36 @@ hablar(); console.log('· Recorrido completo por el panel (modo sesión)'); sile
         mock.liberados.join() + ' ' + mock.textos());
     silenciar();
     mock.pulsar('terminar');
+
+    // 04-12-2026: otra persona tiene un documento largo imprimiéndose (avisos de avance) y luis
+    // libera el suyo. Antes, el aviso de avance del otro "confirmaba" lo de luis con otro nombre
+    // → su cajón se cerraba ("Reinicie la impresora y vuelva a enviar").
+    {
+        mock.llegaTrabajo({ id: 300, tipo: 'PRINT', estado: 'JBSts_Running', doc: 'marta' });   // ya imprimiéndose
+        mock.llegaSeguro('KuboC', 'luis', '1357', 'luis');
+        await esperar(config.SEGURO_GUARDADO_MS + 200);
+        const Base = Object.getPrototypeOf(mock.pedk.jobs.print.EncryptJobPrint.prototype);
+        const original = Base.EncryPrint_start;
+        Base.EncryPrint_start = function (...a) {
+            mock.llegaTrabajo({ id: 300, estado: 'JBSts_Running', doc: 'marta', paginas: 7 });   // avance del otro
+            return original.apply(this, a);
+        };
+        mock.pulsar('entrar');
+        teclear('luis');
+        mock.pulsar('seguir');
+        teclear('1357'); mock.pulsar('OK');
+        const antes = mock.liberados.length;
+        mock.pulsar('r0');
+        await esperar(config.RETENCION_RELEER_MS + 300);
+        Base.EncryPrint_start = original;
+        hablar();
+        check('el avance de otro trabajo no hace creer que salió otro documento: el cajón sigue abierto',
+            mock.liberados.slice(antes).join() === 'luis' && store.estadoRetencion().listas.KuboC
+            && store.estadoRetencion().listas.KuboC.cola !== true && !/no se pueden abrir/i.test(mock.textos()),
+            JSON.stringify(store.estadoRetencion().listas.KuboC) + ' ' + mock.textos());
+        silenciar();
+        mock.pulsar('terminar');
+    }
 
     // marta nunca imprimió y hay varios cajones con documentos: no se sabe a cuál fue.
     mock.llegaSeguro('KuboC', 'marta', '8642');
@@ -1665,6 +1890,32 @@ hablar(); console.log('· Panel web servido por la impresora'); silenciar();
         return mayorParte <= config.WEB_MAX_BYTES;
     })());
     check('la copia pide sesión', !/^SIGUIENTE/.test(pedir('/copia.json', 'GET', 'desde=0').body));
+    // 03-12-2026: la impresora corta a los ~5 s ("app response time out!!!") si la app
+    // está ocupada. Antes salía "La sesión caducó" al primer fallo; ahora se reintenta.
+    {
+        let cortes = 2;
+        nav1.bajado = null;
+        nav1.estado.textContent = '';
+        nav1.ctx.fetch = (url, o) => (/copia\.json/.test(url) && cortes-- > 0
+            ? Promise.resolve({ text: () => Promise.resolve('app response time out!!!') }) : fetchOriginal(url, o));
+        nav1.correr('bajarCopia(' + nav1.boton + ')');
+        await esperar(2 * 3000 + 300);
+        check('si la impresora no contesta a tiempo, la copia se vuelve a pedir y baja entera',
+            !!nav1.bajado && JSON.parse(nav1.bajado).usuarios.length === antes.usuarios.length && !/ALERTA/.test(nav1.estado.textContent),
+            nav1.estado.textContent);
+        nav1.ctx.fetch = (url, o) => (/copia\.json/.test(url)
+            ? Promise.resolve({ text: () => Promise.resolve('<!DOCTYPE html><html>login</html>') }) : fetchOriginal(url, o));
+        nav1.correr('bajarCopia(' + nav1.boton + ')');
+        await esperar(50);
+        check('y sólo dice que la sesión caducó si vuelve la página de entrada', /ALERTA La sesión caducó/.test(nav1.estado.textContent), nav1.estado.textContent);
+        nav1.ctx.fetch = fetchOriginal;
+        // Partes más cortas (WEB_PARTE_COPIA) y la copia preparada se reutiliza en los reintentos.
+        const p0 = web.parteCopia('tokprueba', 0, 1000);
+        const p0b = web.parteCopia('tokprueba', 0, 2000);   // reintento de la primera parte
+        const cab = /^SIGUIENTE;(-?\d+)\n/.exec(p0);
+        check('cada parte de la copia es corta y un reintento devuelve lo mismo',
+            !!cab && web.bytesUtf8(p0) <= config.WEB_PARTE_COPIA + 20 && p0 === p0b, web.bytesUtf8(p0) + ' bytes');
+    }
 
     // Impresora "reinstalada": vacía, PIN de fábrica.
     equipo({ retencion: { KuboC: [] } });
@@ -1823,6 +2074,36 @@ hablar(); console.log('· Panel web servido por la impresora'); silenciar();
     config.USUARIOS_MAX = maxReal;
     check('respeta el máximo de usuarios al importar', /1 usuario\(s\) creados; 1 con errores: fila 3 \(dos: Máximo/.test(resp), resp);
 
+    // La PC de cada persona (impresión contada por PC), en el alta, la ficha y el Excel.
+    {
+        let r = pedir('/alta', 'POST', 's=' + tD + '&nombre=pc.uno&pin=1357&pcs=ptDESKTOP-AAA1, laptop-bbb2').body;
+        check('al dar de alta se le ponen sus PCs', store.pcsDeUsuario('pc.uno').join() === 'DESKTOP-AAA1,LAPTOP-BBB2', r.slice(-300));
+        check('el alta trae el campo PC', /name="pcs"/.test(pedir('/nuevo', 'GET', 's=' + tD).body));
+        r = pedir('/pcs', 'POST', 's=' + tD + '&a=asignar&pc=PC-M1, ptPC-M2&u=pc.uno').body;
+        check('en la página de PCs se asignan varias de una vez',
+            store.pcsDeUsuario('pc.uno').join() === 'DESKTOP-AAA1,LAPTOP-BBB2,PC-M1,PC-M2' && /PC PC-M1, PC-M2 asignadas a pc.uno/.test(r), r.slice(-400));
+        store.asignarPc('PC-M1', '');
+        store.asignarPc('PC-M2', '');
+        store.agregarUsuario('pc.dos', '2468');
+        r = pedir('/cambiar', 'POST', 's=' + tD + '&nombre=pc.dos&a=datos&nombreCompleto=&correo=&pcs=DESKTOP-AAA1').body;
+        check('una PC que era de otro cambia de dueño y se avisa',
+            store.usuarioDePc('DESKTOP-AAA1') === 'pc.dos' && store.pcsDeUsuario('pc.uno').join() === 'LAPTOP-BBB2'
+            && /La PC DESKTOP-AAA1 era de pc.uno/.test(r), r.slice(-400));
+        pedir('/cambiar', 'POST', 's=' + tD + '&nombre=pc.dos&a=datos&nombreCompleto=&correo=');
+        check('un formulario sin el campo PC no borra sus PCs', store.usuarioDePc('DESKTOP-AAA1') === 'pc.dos');
+        pedir('/cambiar', 'POST', 's=' + tD + '&nombre=pc.dos&a=datos&nombreCompleto=&correo=&pcs=');
+        check('dejar el campo vacío le quita las PCs', store.pcsDeUsuario('pc.dos').length === 0);
+        check('más PCs de la cuenta no valen', !store.fijarPcsDeUsuario('pc.dos', 'A1,A2,A3,A4,A5').ok);
+        store.quitarUsuario('pc.uno');
+        check('al borrar a alguien sus PCs quedan sin asignar', store.usuarioDePc('LAPTOP-BBB2') === null);
+        // Excel: un usuario que ya existe sólo recibe la PC (PIN vacío vale); uno nuevo, todo.
+        resp = directo(tD, { filas: [[2, 'pc.dos', '', '', 'DESKTOP-XLS1'], [3, 'pc.tres', '9753', 'Tres', 'DESKTOP-XLS2']] });
+        check('el Excel pone la PC a quien ya existe y da de alta al nuevo con la suya',
+            store.usuarioDePc('DESKTOP-XLS1') === 'pc.dos' && store.usuarioDePc('DESKTOP-XLS2') === 'pc.tres'
+            && /1 usuario\(s\) creados; 1 ya existían y se dejaron igual; PC puesta a 2/.test(resp), resp);
+        check('y a quien ya existía no se le toca el PIN', store.validarUsuario('pc.dos', '2468').ok);
+    }
+
     // Máximo de usuarios en el alta manual y en el aviso de la lista.
     config.USUARIOS_MAX = store.usuarios().length;
     check('en el máximo el alta manual se niega', !store.agregarUsuario('otro.mas', '1234').ok
@@ -1931,6 +2212,36 @@ hablar(); console.log('· Panel web servido por la impresora'); silenciar();
         check('las direcciones del respaldo y la capacidad ya no hacen nada',
             /Usuarios \(/.test(pedir('/respaldo', 'POST', 's=' + tQ + '&a=subir').body)
             && /Usuarios \(/.test(pedir('/capacidad', 'POST', 's=' + tQ).body));
+        // PCs: el interruptor y la asignación, desde la web.
+        check('Contadores lleva a la página de PCs', /href="pcs\?s=/.test(pedir('/contadores', 'GET', 's=' + tQ).body));
+        store.agregarUsuario('pcweb', '2468');
+        const on = pedir('/pcs', 'POST', 's=' + tQ + '&a=porpc').body;
+        check('desde la web se enciende "imprimir desde PC: por PC"', store.ajustes().impresionPorPc && /Libre, contado por PC/.test(on), on.slice(-400));
+        const asig = pedir('/pcs', 'POST', 's=' + tQ + '&a=asignar&pc=ptPC-WEB1&u=pcweb').body;
+        check('desde la web se asigna una PC', store.usuarioDePc('PC-WEB1') === 'pcweb' && /PC-WEB1 asignada a pcweb/.test(asig), asig.slice(-500));
+        const mal = pedir('/pcs', 'POST', 's=' + tQ + '&a=asignar&pc=PC-WEB2&u=nadie').body;
+        check('una asignación mala avisa y conserva lo escrito', /No existe el usuario/.test(mal) && /value="PC-WEB2"/.test(mal));
+        const quitada = pedir('/pcs', 'POST', 's=' + tQ + '&a=qPC-WEB1').body;
+        check('desde la web se quita una PC', store.usuarioDePc('PC-WEB1') === null && /PC-WEB1 quitada/.test(quitada));
+        pedir('/pcs', 'POST', 's=' + tQ + '&a=porpc');
+        check('y se apaga otra vez', !store.ajustes().impresionPorPc);
+        // La página de PCs llena no puede pasarse del tope de bytes.
+        for (let i = 0; i < config.PCS_MAX; i++) {
+            store.anotarPcVista('ptDESKTOP-' + String(i).padStart(7, 'X') + 'ABCDEFGHIJ', '2026-12-02 22:00:00');
+        }
+        const llena = pedir('/pcs', 'POST', 's=' + tQ + '&a=asignar&pc=' + 'Z'.repeat(30) + '&u=' + 'y'.repeat(20)).body;
+        check('la página de PCs llena cabe', web.bytesUtf8(llena) <= config.WEB_MAX_BYTES && !/no cabe en lo que/.test(llena), String(web.bytesUtf8(llena)));
+        // Y la tabla, por partes, trae todas.
+        const lineas = [];
+        let desde = 0;
+        for (let k = 0; k < 20 && desde >= 0; k++) {
+            const x = pedir('/pcs.txt', 'GET', 's=' + tQ + '&desde=' + desde).body;
+            const m = /^SIGUIENTE;(-?\d+)\n/.exec(x);
+            x.slice(m[0].length).split('\n').filter(Boolean).forEach((l) => lineas.push(l));
+            desde = +m[1];
+        }
+        check('la lista de PCs llega entera por partes', lineas.length === store.pcs().length && lineas.length >= config.PCS_MAX,
+            lineas.length + ' de ' + store.pcs().length);
     }
 
     // Ninguna página, en su peor caso, puede caer en el aviso de "no cabe".
@@ -1947,7 +2258,7 @@ hablar(); console.log('· Panel web servido por la impresora'); silenciar();
         sesion.abrir(largo, '1234');   // para los mensajes largos de "persona usando la impresora"
         const peores = [
             ['/', 'GET', ''], ['/entrar', 'POST', 'pin=0'], ['/usuarios', 'GET', 's=' + tP], ['/nuevo', 'GET', 's=' + tP],
-            ['/alta', 'POST', 's=' + tP + '&nombre=' + largo + '&pin=1234&cedula=123456789012345'],
+            ['/alta', 'POST', 's=' + tP + '&nombre=' + largo + '&pin=1234&cedula=123456789012345&pcs=' + 'Ñ'.repeat(config.PCS_TEXTO_MAX)],
             ['/usuario', 'GET', 's=' + tP + '&n=' + largo], ['/cambiar', 'POST', 's=' + tP + '&nombre=' + largo + '&a=pin&pin=1'],
             ['/contadores', 'GET', 's=' + tP], ['/ajustes', 'GET', 's=' + tP], ['/ajuste', 'POST', 's=' + tP + '&a=modo'],
             ['/ajuste', 'POST', 's=' + tP + '&a=minutos&minutos=7'], ['/pinadmin', 'POST', 's=' + tP + '&actual=1'],

@@ -85,8 +85,13 @@ export const config = {
 
     /** Tras liberar un documento retenido, espera antes de volver a pedir la lista. */
     RETENCION_RELEER_MS: 5000,
-    /** Tras guardarse un documento seguro, espera antes de mirar en qué dueño quedó. */
-    SEGURO_GUARDADO_MS: 1500,
+    /**
+     * Tras guardarse un documento seguro, espera antes de mirar en qué dueño quedó. Si en
+     * ese tiempo llega otro, se espera al siguiente: sólo se pregunta con el equipo en calma.
+     * MEDIDO 01-12-2026: con 1,5 s, tras 6 seguidos la pregunta no volvió en 8 s, llegó el
+     * siguiente y se colgó la impresora entera. Recién guardados, el equipo sigue ocupado.
+     */
+    SEGURO_GUARDADO_MS: 10000,
 
 
     /** Duración del modo "probar cerradura" del diagnóstico. */
@@ -95,6 +100,11 @@ export const config = {
     FILAS_POR_PAGINA: 4,
     REGISTRO_MAX: 60,
     VISTOS_MAX: 200,
+    /** PCs asignadas y PCs vistas imprimiendo (impresión contada por PC), cada una. */
+    PCS_MAX: 40,
+    /** PCs que se pueden poner en la ficha de un usuario (y su largo en el formulario). */
+    PCS_POR_USUARIO: 4,
+    PCS_TEXTO_MAX: 100,
 
     /**
      * PANEL WEB en la propia impresora: http://<ip>/pedk/app_notify/<WEB_APP>.
@@ -114,6 +124,14 @@ export const config = {
      * cabecera (text/html es 14 bytes más largo que text/plain).
      */
     WEB_MAX_BYTES: 1900,
+    /**
+     * Tamaño de cada parte de la copia de seguridad. Más pequeño que el tope: el 03-12-2026
+     * las partes de ~1860 bytes tardaban ~2 s y a veces no llegaban (la impresora corta a
+     * los ~5 s o no contesta). Una parte más corta deja margen de tiempo y de bytes.
+     */
+    WEB_PARTE_COPIA: 1200,
+    /** Una copia ya preparada se reutiliza durante este tiempo (reintentos, partes). */
+    WEB_COPIA_VALIDA_MS: 60 * 1000,
     /**
      * Lo que la impresora RECIBE aguanta mucho menos (medido el 21-09-2026): un POST de
      * 502 bytes llega y uno de 1002 cuelga la web hasta reiniciar. La copia de

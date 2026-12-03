@@ -251,7 +251,7 @@ let version = null;
 function versionEstaticos() {
     if (!version) {
         version = store.huella('#estaticos', LOGO + ESTILO + LISTA_JS + CONTADORES_JS + CSV_JS + COPIA_BAJAR_JS
-            + COPIA_SUBIR_JS + SUBIR_JS + TABLA_JS + IMPORTAR_JS).slice(0, 8);
+            + COPIA_SUBIR_JS + SUBIR_JS + TABLA_JS + IMPORTAR_JS + PCS_JS).slice(0, 8);
     }
     return version;
 }
@@ -423,6 +423,7 @@ function paginaContadores(token, msg) {
     return cabeOno((datos) => documento('Contadores', token, 'contadores', mensajeHtml(msg)
         + '<p>Total: <b>' + (t.paginas + t.paginasCopia) + '</b> páginas de papel (' + t.paginas + ' impresas, '
         + t.paginasCopia + ' copiadas) · ' + t.paginasEscaneo + ' escaneadas</p><div style="margin-bottom:10px">' + botonJs(token, 'csv.js', 'bajarCsv', 'p', 'Descargar CSV (Excel)')
+        + enlace(token, 'pcs', '', 'PCs', 'b')
         + formulario(token, 'cero', '<button class="x" onclick="return confirm(\'¿Poner TODOS los contadores a cero? '
             + 'Descargue antes el CSV.\')">Poner a cero</button>', ' style="display:inline"') + '</div>'
         + '<div class="c t"><table id="c" data-s="' + token + '"' + conDatos(datos) + '></table></div>'
@@ -495,19 +496,38 @@ const CSV_JS = 'function bajarCsv(b){var s=b.getAttribute("data-s"),t="",n=0;b.d
     + 'var h=f+" "+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);'
     + 'var a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\\ufeffDescargado;"+h+"\\n\\n"+t],{type:"text/csv;charset=utf-8"}));'
     + 'a.download="contadores-"+f+".csv";document.body.appendChild(a);a.click();a.remove()}'
-    + 'function pedir(desde){if(++n>200)return fin("demasiadas partes");'
+    // Una parte que no llega a tiempo se vuelve a pedir (ver REINTENTOS_JS, más abajo).
+    + 'function otra(desde,k,x){if(k<2&&!/<html/i.test(x))return setTimeout(function(){pedir(desde,k+1)},3000);'
+    + 'fin(/<html/i.test(x)?"la sesión caducó, vuelva a entrar":"la impresora no contestó a tiempo, vuelva a intentarlo")}'
+    + 'function pedir(desde,k){if(++n>200)return fin("demasiadas partes");'
     + 'fetch("csv?s="+s+"&desde="+desde).then(function(r){return r.text()}).then(function(x){'
-    + 'var m=/^SIGUIENTE;(-?\\d+)\\n/.exec(x);if(!m)return fin("la sesión caducó, vuelva a entrar");'
-    + 't+=x.slice(m[0].length);var sig=+m[1];if(sig<0)fin();else pedir(sig)}).catch(function(e){fin(e)})}'
-    + 'pedir(0)}';
+    + 'var m=/^SIGUIENTE;(-?\\d+)\\n/.exec(x);if(!m)return otra(desde,k,x);'
+    + 't+=x.slice(m[0].length);var sig=+m[1];if(sig<0)fin();else pedir(sig,0)}).catch(function(e){otra(desde,k,"")})}'
+    + 'pedir(0,0)}';
 
-/** Campo del nombre completo, con lo que ya haya escrito (o se estaba escribiendo). */
-function camposDatos(v) {
+/**
+ * Campos del nombre completo y el correo, con lo que ya haya escrito (o se estaba
+ * escribiendo). Con `pcs` (texto, aunque sea vacío) va también el campo de las PCs: sólo
+ * en el alta. La ficha del usuario ya va al tope de bytes (~1880 de 1900, medido el
+ * 02-12-2026): sus PCs se cambian en Contadores > PCs.
+ */
+function camposDatos(v, pcs) {
     return campo('Nombre completo', '<input name="nombreCompleto" size="32" maxlength="' + config.NOMBRE_COMPLETO_MAX
         + '" value="' + escapar((v && v.nombreCompleto) || '') + '">')
         // El correo es opcional: sólo sirve para que pueda escanear a su correo.
         + campo('Correo', '<input name="correo" size="32" maxlength="'
-            + config.CORREO_MAX + '" value="' + escapar((v && v.correo) || '') + '">');
+            + config.CORREO_MAX + '" value="' + escapar((v && v.correo) || '') + '">')
+        // Impresión contada por PC: el nombre del equipo (varias, con comas).
+        + (typeof pcs === 'string' ? campo('PC', '<input name="pcs" size="32" maxlength="' + config.PCS_TEXTO_MAX
+            + '" placeholder="DESKTOP-ABC123" value="' + escapar(pcs) + '">') : '');
+}
+
+/** Texto para el administrador de lo que pasó al poner las PCs de alguien. */
+function textoPcs(r) {
+    if (!r.ok) {
+        return ' PC: ' + r.error + '.';
+    }
+    return r.movidas.map((m) => ' La PC ' + m.pc + ' era de ' + m.de + '.').join('');
 }
 
 /** `previo`: lo que se escribió, para no hacérselo repetir si algo no era válido. */
@@ -519,10 +539,10 @@ function paginaNuevo(token, msg, previo) {
     return documento('Nuevo usuario', token, 'usuarios', mensajeHtml(msg) + panel('Datos', formulario(token, 'alta',
         campo('Usuario', '<input name="nombre" maxlength="' + config.USUARIO_MAX + '" autocomplete="off" value="'
             + escapar((previo && previo.nombre) || '') + '">')
-        + campo('PIN', campoPin()) + camposDatos(previo) + '<p><button class="p">Dar de alta</button></p>')
+        + campo('PIN', campoPin()) + camposDatos(previo, String((previo && previo.pcs) || '')) + '<p><button class="p">Dar de alta</button></p>')
         + '<p class="k">Usuario: minúsculas, números y . _ - (el Nombre del driver). PIN: '
         + store.reglaPin().toLowerCase() + ' (la Contraseña del driver). '
-        + 'El nombre completo es opcional.</p>'), ['usuarios', 'Usuarios']);
+        + 'Nombre completo y PC, opcionales.</p>'), ['usuarios', 'Usuarios']);
 }
 
 function paginaUsuario(token, nombre, msg) {
@@ -616,29 +636,57 @@ function paginaCarpeta(token, msg) {
 }
 
 /**
- * PRUEBA (01-12-2026): imprimir un documento retenido SIN pedir antes la lista con PIN,
- * que es lo que cuelga el equipo con cajones mezclados. Ver retencion.imprimirSinLista.
+ * IMPRESIÓN CONTADA POR PC: el interruptor y qué PC es de quién. Las PCs aparecen solas
+ * en cuanto imprimen; las que no son de nadie salen primero. Como la lista de usuarios,
+ * la tabla la pinta el navegador (pcs.js) con líneas cortas pedidas por partes: con el
+ * tope de ~2 KB por respuesta, hecha aquí sólo cabían unas pocas PCs.
  */
-function paginaSinLista(token, msg, previo) {
+function paginaPcs(token, msg, previo) {
+    const a = store.ajustes();
     const p = previo || {};
-    let filas = '';
-    try {
-        filas = retencion.ordenVisto().map((x) => '<tr><th>' + escapar(x.cajon) + '<td>'
-            + (x.nombres.map((n, i) => i + ' ' + escapar(n)).join(', ') || '-')
-            + (x.cola ? ' <b>+ otros que no vio llegar</b>' : '')).join('');
-    } catch (e) {
-        filas = '<tr><td>' + escapar(String((e && e.message) || e).slice(0, 60));
-    }
-    const campoT = (etiq, nombre, valor, size) => campo(etiq, '<input name="' + nombre + '" size="' + size + '" value="'
-        + escapar(valor === undefined ? '' : String(valor)) + '">');
-    return documento('Imprimir sin lista', token, 'ajustes', mensajeHtml(msg)
-        + panel('Cajones (orden que vio la app)', '<table>' + (filas || '<tr><td>No hay documentos guardados') + '</table>'
-            + '<p class="k">La app nunca pide la lista con PIN: imprime por posición.</p>')
-        + panel('Prueba', formulario(token, 'sinlista', campoT('Cajón', 'c', p.c, 16)
-            + campoT('Posición (0 = el primero)', 'i', p.i === undefined ? 0 : p.i, 4)
-            + campoT('Nombre del documento', 'd', p.d, 16)
-            + '<p><button class="p">Imprimir</button></p>')), ['ajustes', 'Ajustes']);
+    const armar = (datos) => documento('PCs', token, 'contadores', mensajeHtml(msg)
+        + panel('Imprimir desde PC', formulario(token, 'pcs', '<p><b>' + (a.impresionPorPc ? 'Libre, contado por PC' : 'Con PIN')
+            + '</b> ' + botonA('porpc', a.impresionPorPc ? 'Con PIN' : 'Por PC', a.impresionPorPc ? 'x' : 'p') + '</p>'
+            + '<p class="k">' + (a.modo !== 'sesion' ? 'Sólo en modo sesión. ' : '') + 'Copia y escaneo siguen con PIN.</p>'))
+        + panel('Asignar', formulario(token, 'pcs', campo('PC (varias, con comas)', '<input name="pc" size="18" value="' + escapar(p.pc || '') + '">')
+            + campo('Usuario', '<input name="u" size="12" value="' + escapar(p.u || '') + '">')
+            + '<p><button class="p" name="a" value="asignar">Asignar</button></p>'))
+        + '<div class="c t">' + formulario(token, 'pcs', '<table id="p" data-s="' + token + '"' + conDatos(datos) + '></table>')
+        + '</div>' + scripts(['pcs.js']), ['contadores', 'Contadores']);
+    return cabeOno(armar, partePcs(0));
 }
+
+/** Datos de la tabla de PCs, por partes: "SIGUIENTE;<n o -1>" y "PC<tab>usuario<tab>veces". */
+export function partePcs(desde) {
+    const lista = store.pcs();
+    const i0 = Math.max(0, Math.floor(Number(desde)) || 0);
+    let texto = '';
+    let i = i0;
+    for (; i < lista.length; i++) {
+        const x = lista[i];
+        const linea = x.pc + '\t' + (x.usuario || '') + '\t' + x.veces + '\n';
+        if (i > i0 && bytesUtf8(texto + linea) + 40 > config.WEB_MAX_BYTES) {
+            break;
+        }
+        texto += linea;
+    }
+    return 'SIGUIENTE;' + (i >= lista.length ? -1 : i) + '\n' + texto;
+}
+
+/* Todo con textContent. "Asignar" sólo copia la PC al formulario de arriba. */
+const PCS_JS = '(function(){var T=document.getElementById("p"),s=T.getAttribute("data-s"),L=[];'
+    + 'function e(t,x,c){var n=document.createElement(t);if(x!=null)n.textContent=x;if(c)n.className=c;return n}'
+    + 'function pinta(){if(!L.length)return T.appendChild(e("tr")).appendChild(e("td","Ninguna PC ha impreso todavía."));'
+    + 'var r=e("tr");["PC","Usuario","Veces",""].forEach(function(x){r.appendChild(e("th",x))});T.appendChild(r);'
+    + 'L.forEach(function(l){var f=l.split("\\t"),r=e("tr"),d=e("td"),b=e("button",f[1]?"Quitar":"Asignar",f[1]?"x":"p");'
+    + 'r.appendChild(e("td",f[0]));r.appendChild(f[1]?e("td",f[1]):e("td","sin asignar","r"));r.appendChild(e("td",f[2]));'
+    + 'if(f[1]){b.name="a";b.value="q"+f[0]}else{b.type="button";b.onclick=function(){'
+    + 'document.getElementsByName("pc")[0].value=f[0];document.getElementsByName("u")[0].focus()}}'
+    + 'd.appendChild(b);r.appendChild(d);T.appendChild(r)})}'
+    + 'function q(x){var m=/^SIGUIENTE;(-?\\d+)\\n/.exec(x);if(!m){T.textContent="La sesión caducó, vuelva a entrar.";return}'
+    + 'x.slice(m[0].length).split("\\n").forEach(function(l){if(l)L.push(l)});if(+m[1]>=0)p(+m[1]);else pinta()}'
+    + 'function p(n){fetch("pcs.txt?s="+s+"&desde="+n).then(function(r){return r.text()}).then(q)}'
+    + 'var D=T.getAttribute("data-d");D!=null?q(D):p(0)})()';
 
 function paginaPinAdmin(token, msg) {
     return documento('PIN de administrador', token, 'ajustes', mensajeHtml(msg) + panel('Cambiar PIN',
@@ -685,27 +733,41 @@ const descargas = new Map();
 /** token -> {id, total, partes[]} mientras se sube. */
 const subidas = new Map();
 
-export function parteCopia(token, desde) {
+export function parteCopia(token, desde, ahora) {
+    const t = typeof ahora === 'number' ? ahora : Date.now();
     const i0 = Math.max(0, Math.floor(Number(desde)) || 0);
-    if (i0 === 0 || !descargas.has(token)) {
-        descargas.set(token, JSON.stringify(store.respaldo()));
+    // Las copias de otras sesiones que ya caducaron no se guardan en memoria.
+    for (const [k, v] of Array.from(descargas.entries())) {
+        if (k !== token && t > v.hasta) {
+            descargas.delete(k);
+        }
     }
-    const r = parteTexto(descargas.get(token), i0);
-    if (/^SIGUIENTE;-1/.test(r)) {
-        descargas.delete(token);
+    const previa = descargas.get(token);
+    // La copia se prepara UNA vez y se reutiliza un rato: un reintento de la primera parte
+    // no la vuelve a armar (03-12-2026: cada parte costaba ~2 s y algunas no llegaban).
+    if (!previa || (i0 === 0 && t > previa.hasta)) {
+        descargas.set(token, { texto: JSON.stringify(store.respaldo()), hasta: t + config.WEB_COPIA_VALIDA_MS });
     }
-    return r;
+    const d = descargas.get(token);
+    d.hasta = t + config.WEB_COPIA_VALIDA_MS;
+    return parteTexto(d.texto, i0, config.WEB_PARTE_COPIA);
 }
 
 /**
  * Un trozo de un texto largo que no cabe en una respuesta: "SIGUIENTE;<n o -1>\n" y el
  * trozo. Se corta por caracteres contando bytes: un acento no puede quedar partido.
  */
-export function parteTexto(texto, desde) {
+export function parteTexto(texto, desde, maximo) {
     const i0 = Math.max(0, Math.floor(Number(desde)) || 0);
+    const max = Math.min(config.WEB_MAX_BYTES - 40, maximo > 0 ? maximo : Infinity);
+    // Lo normal es texto sin acentos: se corta de una vez (cada byte es un carácter).
+    const trozo = texto.slice(i0, i0 + max);
+    if (/^[\x00-\x7f]*$/.test(trozo)) {
+        const fin = i0 + trozo.length;
+        return 'SIGUIENTE;' + (fin >= texto.length ? -1 : fin) + '\n' + trozo;
+    }
     let i = i0;
     let bytes = 0;
-    const max = config.WEB_MAX_BYTES - 40;
     while (i < texto.length) {
         const b = bytesUtf8(texto.charAt(i));
         if (bytes + b > max) break;
@@ -821,6 +883,8 @@ function aplicarCopia(copia) {
     if (!m.ok) partes.push('modo: ' + m.texto);
     const b = acciones.fijarBloqueo(r.aplicar.bloqueoActivo);
     if (!b.ok) partes.push('bloqueo: ' + b.texto);
+    const pc = acciones.fijarImpresionPorPc(r.aplicar.impresionPorPc);
+    if (!pc.ok) partes.push('imprimir PC: ' + pc.texto);
     return { ok: m.ok && b.ok, texto: 'Copia restaurada: ' + partes.join('; ') + '.' };
 }
 
@@ -836,11 +900,26 @@ function aplicarImportacion(datos) {
     }
     const filas = datos.filas.filter(Array.isArray).map((a) => ({
         fila: a[0], usuario: String(a[1] || ''), pin: String(a[2] === undefined ? '' : a[2]),
-        nombreCompleto: String(a[3] || ''),
+        nombreCompleto: String(a[3] || ''), pcs: String(a[4] || ''),
     }));
-    const r = store.importarUsuarios(filas);
+    // Los que ya existen no se tocan (ni PIN ni nombre): a lo sumo se les ponen las PCs.
+    const yaEstaban = filas.filter((f) => store.usuario(store.normalizarUsuario(f.usuario)));
+    const r = store.importarUsuarios(filas.filter((f) => yaEstaban.indexOf(f) < 0));
+    r.existentes = r.existentes.concat(yaEstaban.map((f) => store.normalizarUsuario(f.usuario)));
+    let conPc = 0;
+    const movidas = [];
+    filas.filter((f) => f.pcs.trim() && store.usuario(store.normalizarUsuario(f.usuario))).forEach((f) => {
+        const rp = store.fijarPcsDeUsuario(f.usuario, f.pcs);
+        if (rp.ok) {
+            conPc++;
+            rp.movidas.forEach((m) => movidas.push(m.pc));
+        } else {
+            r.errores.push({ fila: Number(f.fila) || 0, usuario: f.usuario.slice(0, 20), error: rp.error });
+        }
+    });
     const partes = [r.creados + ' usuario(s) creados'];
     if (r.existentes.length) partes.push(r.existentes.length + ' ya existían y se dejaron igual');
+    if (conPc) partes.push('PC puesta a ' + conPc + (movidas.length ? ' (cambiaron de dueño: ' + movidas.slice(0, 3).join(', ') + (movidas.length > 3 ? '…' : '') + ')' : ''));
     if (r.errores.length) {
         partes.push(r.errores.length + ' con errores: ' + r.errores.slice(0, 5)
             .map((e) => 'fila ' + e.fila + ' (' + e.usuario + ': ' + e.error + ')').join(', ')
@@ -894,7 +973,6 @@ function paginaCopia(token, msg) {
             + '<p><input type="file" id="f" accept=".json"></p>'
             + botonJs(token, 'copia-subir.js', 'subirCopia', 'p', 'Subir copia') + '<p id="e"></p>')
         + '<p class="k">La copia lleva los PIN (cifrados de forma débil): guárdela como confidencial.</p>'
-        + '<p>' + enlace(token, 'sinlista', '', 'Prueba: imprimir sin lista', 'b') + '</p>'
         + CARGA_JS,
     ['ajustes', 'Ajustes']);
 }
@@ -904,14 +982,30 @@ function paginaCopia(token, msg) {
  * comprueba que es JSON, lo pasa a base64url y lo manda trozo a trozo, esperando
  * cada respuesta antes del siguiente (el orden importa).
  */
-const COPIA_BAJAR_JS = 'function bajarCopia(b){var s=b.getAttribute("data-s"),t="";b.disabled=true;'
-    + 'function p(n){fetch("copia.json?s="+s+"&desde="+n).then(function(r){return r.text()}).then(function(x){'
-    + 'var m=/^SIGUIENTE;(-?\\d+)\\n/.exec(x);if(!m){b.disabled=false;return alert("La sesión caducó, vuelva a entrar")}'
-    + 't+=x.slice(m[0].length);if(+m[1]>=0)return p(+m[1]);b.disabled=false;'
+/*
+ * 03-12-2026: cada parte le cuesta a la app ~2 s y la impresora corta a los ~5 s ("app
+ * response time out!!!"): si la app está ocupada (recién arrancada, leyendo el historial)
+ * una parte no llega. Antes eso salía como "La sesión caducó" al primer fallo. Ahora la
+ * parte se vuelve a pedir hasta REINTENTOS_JS veces (2, con 3 s de espera), y la sesión sólo se da por caducada si
+ * vuelve la página de entrada (HTML).
+ */
+const REINTENTOS_JS = 2;
+// Cada parte se espera como mucho ESPERA_JS ms (la impresora a veces no contesta nunca y la
+// página se quedaba sin decir nada) y el botón enseña por qué parte va.
+const ESPERA_JS = 10000;
+const COPIA_BAJAR_JS = 'function bajarCopia(b){var s=b.getAttribute("data-s"),t="",txt=b.textContent,np=0;b.disabled=true;'
+    + 'function fin(m){b.disabled=false;b.textContent=txt;if(m)alert(m)}'
+    + 'function otra(n,k,x){if(k<' + REINTENTOS_JS + '&&!/<html/i.test(x))return setTimeout(function(){p(n,k+1)},3000);'
+    + 'fin(/<html/i.test(x)?"La sesión caducó, vuelva a entrar":"La impresora no contestó a tiempo: vuelva a intentarlo en un momento")}'
+    + 'function p(n,k){var c=typeof AbortController=="function"?new AbortController():null,'
+    + 'to=setTimeout(function(){if(c)c.abort()},' + ESPERA_JS + ');np++;b.textContent="Descargando… parte "+np+(k?" (reintento)":"");'
+    + 'fetch("copia.json?s="+s+"&desde="+n,c?{signal:c.signal}:{}).then(function(r){return r.text()}).then(function(x){clearTimeout(to);'
+    + 'var m=/^SIGUIENTE;(-?\\d+)\\n/.exec(x);if(!m){np--;return otra(n,k,x)}'
+    + 't+=x.slice(m[0].length);if(+m[1]>=0)return p(+m[1],0);fin();'
     + 'var d=new Date(),f=d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2),'
     + 'a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"application/json"}));'
     + 'a.download="copia-impresora-"+f+".json";document.body.appendChild(a);a.click();a.remove()'
-    + '}).catch(function(e){b.disabled=false;alert("No se pudo descargar: "+e)})}p(0)}';
+    + '}).catch(function(e){clearTimeout(to);np--;otra(n,k,"")})}p(0,0)}';
 /* En dos ficheros: juntos pasan del tope de una respuesta. */
 const COPIA_SUBIR_JS = 'function $(i){return document.getElementById(i)}'
     + 'function subirCopia(b){var s=b.getAttribute("data-s"),e=$("e"),f=$("f").files[0];'
@@ -998,7 +1092,8 @@ const TABLA_JS = 'function leerTabla(f){return/\\.(csv|txt)$/i.test(f.name)?f.te
  * importar.js: revisa cada fila con las MISMAS reglas que el alta (la impresora las
  * vuelve a aplicar), enseña la vista previa sin mostrar los PIN, y sube sólo lo válido.
  * Si la primera fila son títulos, las columnas se buscan por nombre; si no, van en el
- * orden de la plantilla: usuario, PIN, nombre completo.
+ * orden de la plantilla: usuario, PIN, nombre completo, PC. Un usuario que ya existe se
+ * salta, salvo que traiga PC: entonces sólo se le pone la PC (y el PIN puede ir vacío).
  */
 const IMPORTAR_JS = 'var L=[];function $(i){return document.getElementById(i)}'
     + 'function bajarPlantilla(b){var s=b.getAttribute("data-s"),t="";function p(n){fetch("plantilla.txt?s="+s+"&desde="+n).then(function(r){return r.text()}).then(function(x){'
@@ -1010,20 +1105,21 @@ const IMPORTAR_JS = 'var L=[];function $(i){return document.getElementById(i)}'
     + 'var m=/^SIGUIENTE;(-?\\d+)\\n/.exec(x);if(!m)throw"la sesión caducó, vuelva a entrar";x.slice(m[0].length).split("\\n").forEach(function(l){if(l)E[l.split("\\t")[0]]=1});'
     + 'return+m[1]>=0?p(+m[1]):E})}return p(0)}'
     + 'function revisar(){var f=$("f").files[0],e=$("e"),b=$("b");b.disabled=true;L=[];if(!f)return e.textContent="Elija el fichero.";e.className="";e.textContent="Leyendo…";'
-    + 'Promise.all([leerTabla(f),existentes(b.getAttribute("data-s"))]).then(function(r){var R=r[0],E=r[1],K=[0,1,2],U={},nuevos=0,malos=0,ya=0,cab=R[0]&&R[0].c.join("|").toLowerCase();'
-    + 'if(cab&&/usuario/.test(cab)){K=["usuario","pin","nombre"].map(function(k){return R[0].c.findIndex(function(x){return new RegExp(k).test(String(x||"").toLowerCase())})});R=R.slice(1)}'
-    + 'var h="<table><tr><th>Fila</th><th>Usuario</th><th>Nombre</th><th>Estado</th></tr>",libres=' + config.USUARIOS_MAX + '-Object.keys(E).length;'
-    + 'R.forEach(function(w){var g=function(i){return i<0?"":String(w.c[i]==null?"":w.c[i]).trim()},u=g(K[0]).toLowerCase(),p=g(K[1]),n=g(K[2]).replace(/\\s+/g," "),m="";'
-    + 'if(!u&&!p&&!n)return;if(!/^[a-z0-9._-]{1,' + config.USUARIO_MAX + '}$/.test(u))m="usuario no válido";'
-    + 'else if(!/^[0-9]{' + config.PIN_MIN + ',' + config.PIN_MAX + '}$/.test(p))m="PIN de ' + config.PIN_MIN + ' a ' + config.PIN_MAX + ' números";'
+    + 'Promise.all([leerTabla(f),existentes(b.getAttribute("data-s"))]).then(function(r){var R=r[0],E=r[1],K=[0,1,2,3],U={},nuevos=0,malos=0,ya=0,cab=R[0]&&R[0].c.join("|").toLowerCase();'
+    + 'if(cab&&/usuario/.test(cab)){K=["usuario","pin","nombre","pc"].map(function(k){return R[0].c.findIndex(function(x){return new RegExp(k).test(String(x||"").toLowerCase())})});R=R.slice(1)}'
+    + 'var h="<table><tr><th>Fila</th><th>Usuario</th><th>Nombre</th><th>PC</th><th>Estado</th></tr>",libres=' + config.USUARIOS_MAX + '-Object.keys(E).length;'
+    + 'R.forEach(function(w){var g=function(i){return i<0?"":String(w.c[i]==null?"":w.c[i]).trim()},u=g(K[0]).toLowerCase(),p=g(K[1]),n=g(K[2]).replace(/\\s+/g," "),pc=g(K[3]).toUpperCase(),m="";'
+    + 'if(!u&&!p&&!n&&!pc)return;if(!/^[a-z0-9._-]{1,' + config.USUARIO_MAX + '}$/.test(u))m="usuario no válido";'
+    + 'else if(!(E[u]&&!p)&&!/^[0-9]{' + config.PIN_MIN + ',' + config.PIN_MAX + '}$/.test(p))m="PIN de ' + config.PIN_MIN + ' a ' + config.PIN_MAX + ' números";'
+    + 'else if(pc&&!/^[A-Z0-9._ ,;-]{1,' + config.PCS_TEXTO_MAX + '}$/.test(pc))m="PC no válida";'
     + 'else if(n.length>' + config.NOMBRE_COMPLETO_MAX + '||/[<>;"]/.test(n))m="nombre no válido";'
     + 'else if(U[u])m="repetido en la fila "+U[u];'
     + 'var z=E[u]&&!m;if(!m&&!z&&nuevos>=libres)m="no cabe: máximo ' + config.USUARIOS_MAX + ' usuarios";U[u]=U[u]||w.n;'
-    + 'if(m)malos++;else if(z)ya++;else{nuevos++;L.push([w.n,u,p,n])}'
-    + 'h+="<tr"+(m?\' class="error"\':z?\' class="inactivo"\':"")+"><td>"+w.n+"</td><td>"+u.replace(/</g,"&lt;")+"</td><td>"+n.replace(/</g,"&lt;")+"</td><td>"+(m||(z?"ya existe: se salta":"nuevo"))+"</td></tr>"});'
-    + '$("v").innerHTML=h+"</table>";e.textContent=nuevos+" nuevos, "+ya+" ya existen, "+malos+" con errores"+(malos?" (se importan sólo los válidos)":"");b.disabled=!nuevos'
+    + 'if(m)malos++;else if(z){ya++;if(pc)L.push([w.n,u,p,n,pc])}else{nuevos++;L.push([w.n,u,p,n,pc])}'
+    + 'h+="<tr"+(m?\' class="error"\':z?\' class="inactivo"\':"")+"><td>"+w.n+"</td><td>"+u.replace(/</g,"&lt;")+"</td><td>"+n.replace(/</g,"&lt;")+"</td><td>"+pc.replace(/</g,"&lt;")+"</td><td>"+(m||(z?(pc?"ya existe: sólo se le pone la PC":"ya existe: se salta"):"nuevo"))+"</td></tr>"});'
+    + '$("v").innerHTML=h+"</table>";e.textContent=nuevos+" nuevos, "+ya+" ya existen, "+malos+" con errores"+(malos?" (se importan sólo los válidos)":"");b.disabled=!L.length'
     + '}).catch(function(x){e.className="error";e.textContent="No se pudo leer: "+x})}'
-    + 'function importar(b){if(!L.length||!confirm("¿Dar de alta a "+L.length+" usuarios?"))return;subir(b.getAttribute("data-s"),"importar",JSON.stringify({filas:L}),$("e"),b);L=[]}';
+    + 'function importar(b){if(!L.length||!confirm("¿Importar "+L.length+" fila(s)?"))return;subir(b.getAttribute("data-s"),"importar",JSON.stringify({filas:L}),$("e"),b);L=[]}';
 
 /* ------------------------------------------------------------------ */
 /* Rutas                                                                */
@@ -1042,7 +1138,7 @@ export function atenderRuta(p, ahora) {
         '/logo.svg': ['image/svg+xml; charset=utf-8', () => LOGO],
         '/subir.js': [js, () => SUBIR_JS], '/copia-bajar.js': [js, () => COPIA_BAJAR_JS],
         '/copia-subir.js': [js, () => SUBIR_JS + ';' + COPIA_SUBIR_JS], '/contadores.js': [js, () => CONTADORES_JS],
-        '/lista.js': [js, () => LISTA_JS], '/csv.js': [js, () => CSV_JS],
+        '/lista.js': [js, () => LISTA_JS], '/csv.js': [js, () => CSV_JS], '/pcs.js': [js, () => PCS_JS],
     }[p.ruta];
     if (estaticos) {
         return { codigo: 200, tipo: estaticos[0], cuerpo: estaticos[1](), cache: true };
@@ -1124,6 +1220,37 @@ export function atenderRuta(p, ahora) {
     if (p.ruta === '/pinadmin' && !cambia) {
         return html(paginaPinAdmin(token));
     }
+    if (p.ruta === '/pcs.txt') {
+        return { codigo: 200, tipo: 'text/plain; charset=utf-8', cuerpo: partePcs(d.desde) };
+    }
+    if (p.ruta === '/pcs' && !cambia) {
+        return html(paginaPcs(token));
+    }
+    if (p.ruta === '/pcs' && cambia && d.a === 'porpc') {
+        return html(paginaPcs(token, anotar(deAccion(acciones.fijarImpresionPorPc(!store.ajustes().impresionPorPc)))));
+    }
+    if (p.ruta === '/pcs' && cambia) {
+        const quitar = String(d.a || '').charAt(0) === 'q' ? String(d.a).slice(1) : null;
+        if (quitar !== null) {
+            const r = store.asignarPc(quitar, '');
+            return html(paginaPcs(token, anotar({ ok: r.ok, texto: r.ok ? 'PC ' + r.pc + ' quitada.' : r.error + '.' })));
+        }
+        // Se pueden asignar varias de una vez, separadas por comas.
+        const lista = store.leerPcs(d.pc);
+        const hechas = [];
+        let error = lista.length ? null : 'Falta el nombre de la PC';
+        for (const pc of lista) {
+            const r = store.asignarPc(pc, d.u);
+            if (!r.ok) {
+                error = r.error;
+                break;
+            }
+            hechas.push(r.pc);
+        }
+        const texto = (hechas.length ? 'PC ' + hechas.join(', ') + ' asignada' + (hechas.length > 1 ? 's' : '') + ' a '
+            + store.usuarioDePc(hechas[0]) + '. ' : '') + (error ? error + '.' : '');
+        return html(paginaPcs(token, anotar({ ok: !error, texto: texto.trim() }), error ? d : null));
+    }
     if (p.ruta === '/carpeta' && !cambia) {
         return html(paginaCarpeta(token));
     }
@@ -1144,9 +1271,12 @@ export function atenderRuta(p, ahora) {
     }
     if (p.ruta === '/alta' && cambia) {
         const r = store.agregarUsuario(d.nombre, d.pin, { nombreCompleto: d.nombreCompleto, correo: d.correo });
-        return r.ok
-            ? html(paginaUsuarios(token, anotar({ ok: true, texto: 'Usuario ' + nombre + ' dado de alta.' })))
-            : html(paginaNuevo(token, anotar({ ok: false, texto: r.error }), d));
+        if (!r.ok) {
+            return html(paginaNuevo(token, anotar({ ok: false, texto: r.error }), d));
+        }
+        const rp = d.pcs ? store.fijarPcsDeUsuario(nombre, d.pcs) : null;
+        return html(paginaUsuarios(token, anotar({ ok: !rp || rp.ok,
+            texto: 'Usuario ' + nombre + ' dado de alta.' + (rp ? textoPcs(rp) : '') })));
     }
     if (p.ruta === '/lista' && cambia) {
         const x = String(d.x || '');
@@ -1181,7 +1311,10 @@ export function atenderRuta(p, ahora) {
         let msg;
         if (d.a === 'datos') {
             const r = store.cambiarDatosUsuario(nombre, { nombreCompleto: d.nombreCompleto, correo: d.correo });
-            msg = r.ok ? { ok: true, texto: 'Datos guardados.' } : { ok: false, texto: r.error };
+            // Sin el campo (formulario viejo en caché), las PCs no se tocan.
+            const rp = r.ok && d.pcs !== undefined ? store.fijarPcsDeUsuario(nombre, d.pcs) : null;
+            msg = !r.ok ? { ok: false, texto: r.error }
+                : { ok: !rp || rp.ok, texto: 'Datos guardados.' + (rp ? textoPcs(rp) : '') };
         } else if (d.a === 'pin') {
             const r = store.fijarPinUsuario(nombre, d.pin);
             msg = r.ok ? { ok: true, texto: 'PIN cambiado. Cámbielo también en el driver de su PC.' }
@@ -1221,20 +1354,6 @@ export function atenderRuta(p, ahora) {
             return html(paginaAjustes(token, anotar({ ok: true, texto: 'PIN de administrador cambiado. Vale ya también en el panel.' })));
         }
         return html(paginaPinAdmin(token, anotar(msg)));
-    }
-    if (p.ruta === '/sinlista' && !cambia) {
-        return html(paginaSinLista(token, null));
-    }
-    if (p.ruta === '/sinlista' && cambia) {
-        const c = String(d.c || '').trim();
-        const i = parseInt(d.i, 10);
-        const doc = String(d.d || '').trim();
-        if (!c || !doc || !(i >= 0)) {
-            return html(paginaSinLista(token, { ok: false, texto: 'Falta cajón, posición o nombre.' }, d));
-        }
-        const r = retencion.imprimirSinLista(c, i, doc);
-        return html(paginaSinLista(token, anotar({ ok: r.ok, texto: (r.ok ? 'Enviado' : 'Falló') + ' (respuesta: '
-            + r.detalle.slice(0, 40) + '). Mire si sale la hoja.' }), d));
     }
     if (p.ruta === '/cero' && cambia) {
         const t = store.totales();

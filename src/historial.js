@@ -84,6 +84,8 @@ export function normalizar(e) {
     const hora = e.start_time ? String(e.start_time) : '';
     const doc = e.filename && e.filename !== '-' ? String(e.filename) : null;
     const origen = [e.user_name, e.host_name].filter((x) => x && x !== 'Admin').join('@') || null;
+    // La PC que lo mandó (02-12-2026: llegó en las tres PCs probadas; vacío en USB/panel).
+    const pc = store.normalizarPc(e.host_name);
     const paginas = paginasDe(e);
     // Con 0 páginas se guarda lo que trajo el equipo, para verlo en el log.
     const crudo = paginas === 0 && e.param ? JSON.stringify(e.param).slice(0, 300) : null;
@@ -97,6 +99,7 @@ export function normalizar(e) {
         hora: hora || null,
         doc,
         origen,
+        pc,
     };
 }
 

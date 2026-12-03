@@ -96,11 +96,38 @@ export function fijarModo(modo) {
             return res(false, 'Este equipo no retiene: ' + d.detalle);
         }
         store.cambiarAjuste('modo', 'retencion');
+        // Saber qué cajones hay YA, antes de que lleguen documentos (ver retencion.ponerAlDia).
+        try { retencion.ponerAlDia('al pasar a retención'); } catch (e) { /* se intentará al consultar */ }
         r = res(true, 'Modo retención: el PC envía como confidencial');
     }
     sesion.reposo();
     avisar();
     return r;
+}
+
+/**
+ * Impresión desde PC libre y contada por PC (sólo modo sesión). Cambia lo que se
+ * bloquea fuera de sesión: la red se abre o se cierra; USB, copia y escaneo, igual.
+ */
+export function fijarImpresionPorPc(activa) {
+    const a = store.ajustes();
+    if (!!activa === !!a.impresionPorPc) {
+        return res(true, activa ? 'Ya estaba contando por PC' : 'Ya pedía PIN para imprimir', 'aviso');
+    }
+    const o = ocupada();
+    if (o) return o;
+    store.cambiarAjuste('impresionPorPc', !!activa);
+    const r = sesion.reposo();
+    avisar();
+    if (!r.ok) {
+        return res(false, 'Guardado, pero el equipo no confirmó: ' + r.resumen);
+    }
+    if (!activa) {
+        return res(true, 'Imprimir desde PC vuelve a pedir PIN');
+    }
+    return a.modo === 'sesion'
+        ? res(true, 'Imprimir desde PC: libre, contado por PC. Asigne cada PC a su usuario.')
+        : res(true, 'Guardado: se aplicará en modo sesión', 'aviso');
 }
 
 export function fijarMinutosSesion(minutos) {

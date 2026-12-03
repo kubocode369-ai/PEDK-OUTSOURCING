@@ -217,7 +217,20 @@ export function nombresConTrabajos() {
  *     imprimir; lo que llegue después ya no se sabe dónde está y no se apunta.
  * La contraseña del driver deja de comprobarse: lo que manda es el Nombre.
  */
-const llegadas = new Map(); // id del trabajo -> {usuario, nombre, antes: [cajones]}
+/*
+ * LLEGADAS EN TANDA (medido el 01-12-2026 en la impresora de pruebas): 20 documentos seguros
+ * mandados de golpe COLGARON LA IMPRESORA ENTERA (su web dejó de contestar) dos veces en modo
+ * retención; en modo sesión, sin que la app pregunte nada, entraron los 20 sin problema.
+ * De uno en uno (cada 6 s) aguantó 41. Lo que la tumba es preguntarle por sus cajones
+ * (getUserNameList) mientras guarda muchos. Por eso, mientras llegan documentos, la app NO
+ * pregunta nada: los deja en espera y, cuando el último de la tanda se ha guardado, hace UNA
+ * sola pregunta y los coloca todos, en el orden en que llegaron.
+ */
+const llegadas = new Map(); // id del trabajo -> {usuario, nombre, desde (ms), guardado}
+let conocidos = null;       // los cajones de la última pregunta al equipo
+let antesTanda = null;      // los cajones que había cuando empezó a llegar la tanda en curso
+/** Un documento que empezó a llegar y no se vio guardarse en este tiempo deja de esperarse. */
+const LLEGADA_PERDIDA_MS = 120000;
 let aviso = null;           // por qué la última consulta no pudo enseñar algo (o null)
 let pendiente = null;       // lo último que se mandó imprimir: {cajon, indice, item, usuario}
 
@@ -236,6 +249,7 @@ function lista(c) {
 /** Lee los cajones que hay y pone al día las listas. */
 function cajones() {
     const nombres = nombresConTrabajos();
+    conocidos = nombres.slice();
     const e = est();
     let cambio = false;
     Object.keys(e.listas).forEach((c) => {
@@ -262,18 +276,60 @@ function cajones() {
     return nombres;
 }
 
-/** Al arrancar: si una versión anterior murió preguntando a un cajón, ese cajón se cierra. */
+/**
+ * Al arrancar:
+ *  - si una versión anterior murió preguntando a un cajón, ese cajón se cierra;
+ *  - las listas guardadas se ponen al día con UNA pregunta. Sobreviven a un reinicio de la
+ *    app, pero un reinicio de la IMPRESORA vacía sus cajones: el 03-12-2026 ccueva vio
+ *    documentos de antes del reinicio que ya no existían, mandó otros tres, y la lista de
+ *    la app y la de la impresora quedaron descuadradas (4 impresiones no sacaron nada).
+ *    Si la pregunta falla, no se toca nada: mejor una lista vieja que borrar una buena.
+ */
 export function alArrancar() {
     const e = est();
-    if (!e.consultando) {
-        return null;
+    let vetado = null;
+    if (e.consultando) {
+        vetado = e.consultando;
+        e.listas[vetado] = { docs: [], cola: true };
+        e.consultando = null;
+        store.guardarRetencion();
+        console.log('[retencion] la app se reinició preguntando al cajón "' + vetado + '": no se abre mientras tenga documentos');
     }
-    const c = e.consultando;
-    e.listas[c] = { docs: [], cola: true };
-    e.consultando = null;
-    store.guardarRetencion();
-    console.log('[retencion] la app se reinició preguntando al cajón "' + c + '": no se abre mientras tenga documentos');
-    return c;
+    if (Object.keys(e.listas).length > 0 || store.ajustes().modo === 'retencion') {
+        ponerAlDia('al arrancar');
+    }
+    return vetado;
+}
+
+/**
+ * Una pregunta a la impresora por sus cajones, en un momento tranquilo (al arrancar, al
+ * pasar a retención), para saber lo que YA había antes de que lleguen documentos:
+ *  - la lista de un cajón que ya no existe se borra (la impresora se reinició o se vació);
+ *  - un cajón que la app no conocía queda cerrado (cola): tiene documentos que no vio llegar.
+ * Sin esto, el 03-12-2026 (9 documentos de ccueva enviados en modo sesión, luego 30 de kubo
+ * ya en retención) la app no sabía que el cajón "User" era de antes y dio por dudosos los 30.
+ * Si la pregunta falla, no se toca nada: mejor una lista vieja que borrar una buena.
+ */
+export function ponerAlDia(motivo) {
+    const e = est();
+    const crudo = llamar('getUserNameList');
+    if (crudo === null || crudo === undefined) {
+        console.log('[retencion] ' + motivo + ' no se pudo preguntar por los cajones: las listas se quedan como estaban');
+        return false;
+    }
+    const hay = parsearLista(crudo);
+    conocidos = hay.slice();
+    const borrados = Object.keys(e.listas).filter((c) => hay.indexOf(c) < 0);
+    borrados.forEach((c) => { delete e.listas[c]; });
+    const nuevos = hay.filter((c) => !e.listas[c]);
+    nuevos.forEach((c) => { e.listas[c] = { docs: [], cola: true }; });
+    if (borrados.length || nuevos.length) {
+        store.guardarRetencion();
+        console.log('[retencion] ' + motivo + ': '
+            + (borrados.length ? 'la impresora ya no tiene ' + borrados.join(',') + ' (se borran sus listas) ' : '')
+            + (nuevos.length ? 'ya había documentos que la app no vio llegar en ' + nuevos.join(',') : ''));
+    }
+    return true;
 }
 
 /** El nombre con que el equipo guarda un documento: ric, ric_1, ric_2… (medido el 16-09-2026). */
@@ -300,59 +356,134 @@ function apuntar(c, usuario, nombre) {
     return item;
 }
 
+/** ¿Están llegando documentos? Mientras tanto no se le pregunta nada al equipo. */
+export function llegando() {
+    return llegadas.size > 0;
+}
+
 /** Un documento seguro empieza a llegar (aviso con el nombre entre comillas). */
 export function empiezaSeguro(id, doc) {
     if (llegadas.has(id)) {
         return;
     }
     const nombre = String(doc || '').replace(/^"+|"+$/g, '').trim();
-    llegadas.set(id, { usuario: store.normalizarUsuario(nombre), nombre, antes: nombresConTrabajos() });
-    if (llegadas.size > 20) {
+    if (llegadas.size === 0) {
+        // Empieza una tanda: lo que había son los cajones de la última pregunta o, si la app
+        // aún no ha preguntado (recién arrancada), los que tiene apuntados. NO se pregunta
+        // ahora: con documentos llegando, preguntar puede colgar la impresora entera.
+        antesTanda = (conocidos || Object.keys(est().listas)).slice();
+    }
+    llegadas.set(id, { usuario: store.normalizarUsuario(nombre), nombre, desde: Date.now(), guardado: false });
+    if (llegadas.size > 100) {
         llegadas.delete(llegadas.keys().next().value);
     }
 }
 
-/** El documento ya se guardó: se apunta al final de la lista de su cajón. Devuelve los cajones candidatos. */
+/** Un documento seguro se canceló antes de guardarse: no hay que esperarlo. */
+export function cancelaSeguro(id) {
+    if (llegadas.delete(id) && llegadas.size > 0 && tandaGuardada()) {
+        colocarTanda();
+    }
+}
+
+function tandaGuardada() {
+    const ahora = Date.now();
+    for (const l of llegadas.values()) {
+        if (!l.guardado && ahora - l.desde < LLEGADA_PERDIDA_MS) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * El documento ya se guardó. Si aún llegan otros, espera; con el último de la tanda se
+ * colocan todos. Devuelve los cajones que se tocaron (vacío mientras la tanda sigue).
+ */
 export function terminaSeguro(id) {
     const l = llegadas.get(id);
-    llegadas.delete(id);
     if (!l) {
         return [];
     }
-    const e = est();
-    const ahora = cajones();
-    const nuevos = ahora.filter((c) => l.antes.indexOf(c) < 0);
-    const habitual = e.habitual[l.usuario];
-    let donde;
-    if (nuevos.length === 1) {
-        donde = nuevos;
-    } else if (nuevos.length > 1) {
-        donde = nuevos.indexOf(habitual) >= 0 ? [habitual] : nuevos;
-    } else if (ahora.length === 1) {
-        donde = ahora;
-    } else {
-        donde = ahora.indexOf(habitual) >= 0 ? [habitual] : ahora;
+    l.guardado = true;
+    if (!tandaGuardada()) {
+        return [];
     }
-    nuevos.forEach((c) => {
-        e.listas[c] = { docs: [], cola: false };   // recién creado: sólo tiene lo que acaba de llegar
-    });
-    let texto;
-    if (donde.length === 1) {
-        const c = donde[0];
-        if (lista(c).cola && nuevos.indexOf(c) < 0) {
-            texto = 'cajón "' + c + '", detrás de documentos que no vio llegar: no se puede abrir';
-        } else {
-            texto = 'cajón "' + c + '" como ' + apuntar(c, l.usuario, l.nombre) + ' (posición ' + (lista(c).docs.length - 1) + ')';
+    return colocarTanda();
+}
+
+/** Dónde quedó el documento de `usuario`: [cajón] si se sabe, varios si es dudoso. */
+function elegirCajon(usuario, ahora, nuevos, usuariosTanda, e) {
+    const habitual = e.habitual[usuario];
+    if (nuevos.length === 0) {
+        if (ahora.length === 1) {
+            return ahora;
         }
-        e.habitual[l.usuario] = c;
-    } else {
-        // No se sabe en cuál quedó: lo de antes sigue en su sitio, lo que venga detrás no.
-        donde.forEach((c) => { lista(c).cola = true; });
-        texto = 'dudoso entre ' + donde.join(',') + ': no se apunta';
+        return ahora.indexOf(habitual) >= 0 ? [habitual] : ahora;
+    }
+    if (nuevos.indexOf(habitual) >= 0) {
+        return [habitual];
+    }
+    if (usuariosTanda.length === 1) {
+        return nuevos;   // una sola persona en la tanda: lo nuevo es suyo
+    }
+    // Varias personas: quien tiene su cajón de siempre lo mandó desde ahí; el resto se
+    // reparte los nuevos que nadie reclama.
+    if (ahora.indexOf(habitual) >= 0) {
+        return [habitual];
+    }
+    const reclamados = usuariosTanda.map((u) => e.habitual[u]).filter((c) => nuevos.indexOf(c) >= 0);
+    const libres = nuevos.filter((c) => reclamados.indexOf(c) < 0);
+    return libres.length === 1 ? libres : nuevos;
+}
+
+/** Una sola pregunta al equipo y se colocan, en orden de llegada, todos los de la tanda. */
+function colocarTanda() {
+    const lote = Array.from(llegadas.values());
+    llegadas.clear();
+    const antes = antesTanda || [];
+    antesTanda = null;
+    const e = est();
+    // La lista de un cajón que no existía al empezar la tanda es vieja (se vació fuera de
+    // la app): lo que hay ahora en él es de esta tanda.
+    Object.keys(e.listas).forEach((c) => {
+        if (antes.indexOf(c) < 0) {
+            delete e.listas[c];
+        }
+    });
+    const ahora = cajones();
+    const nuevos = ahora.filter((c) => antes.indexOf(c) < 0);
+    nuevos.forEach((c) => {
+        e.listas[c] = { docs: [], cola: false };   // recién creado: sólo tiene lo de esta tanda
+    });
+    const usuariosTanda = lote.map((l) => l.usuario).filter((u, k, a) => a.indexOf(u) === k);
+    const tocados = [];
+    for (const l of lote) {
+        const donde = elegirCajon(l.usuario, ahora, nuevos, usuariosTanda, e);
+        let texto;
+        if (donde.length === 1) {
+            const c = donde[0];
+            if (lista(c).cola && nuevos.indexOf(c) < 0) {
+                texto = 'cajón "' + c + '", detrás de documentos que no vio llegar: no se puede abrir';
+            } else {
+                texto = 'cajón "' + c + '" como ' + apuntar(c, l.usuario, l.nombre) + ' (posición ' + (lista(c).docs.length - 1) + ')';
+            }
+            e.habitual[l.usuario] = c;
+        } else {
+            // No se sabe en cuál quedó: lo de antes sigue en su sitio, lo que venga detrás no.
+            donde.forEach((c) => { lista(c).cola = true; });
+            texto = 'dudoso entre ' + donde.join(',') + ': no se apunta';
+        }
+        donde.forEach((c) => {
+            if (tocados.indexOf(c) < 0) {
+                tocados.push(c);
+            }
+        });
+        console.log('[retencion] llegó un documento de "' + l.usuario + '" -> ' + texto
+            + (lote.length > 1 ? ' [tanda de ' + lote.length + ']' : ''));
     }
     store.guardarRetencion();
-    console.log('[retencion] llegó un documento de "' + l.usuario + '" -> ' + texto);
-    return donde;
+    return tocados;
 }
 
 /** Por qué la última consulta no pudo enseñar algo, para decírselo a la persona (o null). */
@@ -381,7 +512,9 @@ export function trabajosDe(usuario) {
     const docs = [];
     let cerrado = false;
     const e = est();
-    for (const c of cajones()) {
+    // Mientras llegan documentos no se pregunta al equipo: se enseña lo ya apuntado.
+    const nombres = llegando() ? Object.keys(e.listas) : cajones();
+    for (const c of nombres) {
         const l = e.listas[c];
         l.docs.forEach((d, indice) => {
             if (d.usuario === u) {
@@ -392,7 +525,9 @@ export function trabajosDe(usuario) {
             cerrado = true;
         }
     }
-    if (docs.length === 0 && cerrado) {
+    if (docs.length === 0 && llegando()) {
+        aviso = 'llegando';
+    } else if (docs.length === 0 && cerrado) {
         aviso = 'cerrado';
         console.log('[retencion] ' + u + ': hay documentos que la app no vio llegar ('
             + Object.keys(e.listas).filter((c) => e.listas[c].cola).join(',') + ')');
@@ -496,22 +631,6 @@ export function trabajoImpreso(doc) {
 /** ¿El último documento mandado a imprimir todavía no ha aparecido? (true = no se confirmó). */
 export function sigueRetenido() {
     return pendiente !== null;
-}
-
-/*
- * PÁGINA DE PRUEBA de la web (Ajustes > Respaldo > Prueba: imprimir sin lista).
- */
-
-/** Las listas de la app, cajón por cajón. */
-export function ordenVisto() {
-    const e = est();
-    return cajones().map((c) => ({ cajon: c, nombres: e.listas[c].docs.map((d) => d.item), cola: e.listas[c].cola }));
-}
-
-/** Imprime a mano una posición de un cajón (y la lista se pone al día igual que desde el panel). */
-export function imprimirSinLista(cajon, indice, nombre) {
-    const usuario = store.normalizarUsuario(String(nombre).replace(/_\d+$/, ''));
-    return imprimir(cajon, indice, nombre, usuario);
 }
 
 /** Sólo para las pruebas: apunta documentos en un cajón como si se hubieran visto llegar. */

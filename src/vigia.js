@@ -28,6 +28,14 @@ let clavesAnotadas = false;
 /** Decisor del guardián: fn(evento) -> 'cancelar' | 'permitir' | 'ignorar'. Lo pone app.js. */
 let guardianFn = null;
 const canceladosGuardian = new Set();
+/**
+ * Trabajos que el guardián ya dejó pasar (por id). Un trabajo permitido NO se cancela después.
+ * 04-12-2026: la app liberaba un documento largo, la ventana de 25 s se cerraba mientras
+ * aún imprimía y, con el siguiente aviso de avance (página 4 de 12), el guardián lo volvía a
+ * juzgar y lo CANCELABA. Igual con los que esperaban a que terminara otro: se perdían.
+ */
+const permitidosGuardian = new Set();
+const PERMITIDOS_MAX = 200;
 /** [{hora, origen, id, wo, tipo, estado, usuario, doc}] — lo más nuevo primero */
 let eventos = [];
 /** id -> 'tipo|estado' ya anotado, para no repetir el mismo evento. */
@@ -210,12 +218,11 @@ export function anotar(origen, info) {
     if (armado && nuevo && candidatoACancelar(e)) {
         cancelarPrueba(e);
     }
-    // Medido el 15-09-2026: el aviso trae tipo "PRINT" tanto en normal como en seguro.
-    // La lista quizá dé el tipo fino (PRINT_NORMAL / PRINT_ENCRYPT): se lee UNA vez por
-    // trabajo nuevo, nunca en bucle. Sólo desde avisos, para no encadenar lecturas.
-    if (nuevo && origen === 'aviso') {
-        leerLista();
-    }
+    // Antes se leía la lista (getJobList) una vez por trabajo nuevo, sólo para ver si
+    // daba el tipo fino. QUITADO el 03-12-2026: en TODOS los cuelgues de ráfaga (20
+    // documentos de golpe, seguros o normales) la impresora murió con una lectura de la
+    // lista en el mismo segundo en que llegaba otro trabajo, y no se usaba para nada.
+    // Queda el botón "Leer lista" de la pantalla Trabajos, a mano.
     if (pantallaActiva() === 'vigia') {
         repintar();
     }
@@ -248,6 +255,16 @@ function aplicarGuardian(e) {
         decision = guardianFn(e);
     } catch (err) {
         console.log('[guardian] error al decidir: ' + (err && err.message));
+    }
+    const id = String(e.id);
+    if (decision === 'permitir' && !permitidosGuardian.has(id)) {
+        permitidosGuardian.add(id);
+        if (permitidosGuardian.size > PERMITIDOS_MAX) {
+            permitidosGuardian.delete(permitidosGuardian.values().next().value);
+        }
+    }
+    if (decision === 'cancelar' && permitidosGuardian.has(id)) {
+        return;   // ya se dejó pasar: se deja terminar aunque la ventana se haya cerrado
     }
     if (decision === 'cancelar') {
         canceladosGuardian.add(clave);
@@ -423,6 +440,7 @@ export function _reiniciar() {
     resultadoCancelacion = null;
     guardianFn = null;
     canceladosGuardian.clear();
+    permitidosGuardian.clear();
     copiasEnCurso.clear();
     copiasTerminadas = [];
 }

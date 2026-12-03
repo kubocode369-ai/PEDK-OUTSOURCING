@@ -72,6 +72,13 @@ function vacio() {
          * para que, si la app se reinicia tras un cuelgue, no vuelva a abrir lo que la colgó.
          */
         retencion: retencionVacia(),
+        /**
+         * Impresión contada por PC: {PC: usuario}. La PC es el nombre que trae el
+         * historial (host_name, sin el "pt" que le pone el driver). Ver normalizarPc.
+         */
+        pcs: {},
+        /** PCs vistas imprimiendo: {PC: {veces, ultima}}, para asignarlas desde la web. */
+        pcsVistas: {},
         ajustes: {
             /** 'sesion' (desbloquea al entrar) o 'retencion' (impresión confidencial). */
             modo: 'sesion',
@@ -87,6 +94,12 @@ function vacio() {
              * reconoce a quién pertenece.
              */
             soloPin: false,
+            /**
+             * Modo sesión: la impresión desde PC (red) no pide PIN y se cuenta por el
+             * nombre de la PC; copia, escaneo y USB siguen con PIN. Pensado para quitar
+             * la impresión segura, que en ráfagas cuelga la impresora (01/02-12-2026).
+             */
+            impresionPorPc: false,
             /**
              * La carpeta compartida a donde va lo que se escanea, con una subcarpeta por
              * persona. {servidor, ruta, usuario, clave, puerto}. Sin servidor, la opción
@@ -254,6 +267,15 @@ function normalizar(d) {
     base.maxContado = Number(d.maxContado) > 0 ? Number(d.maxContado) : 0;
     base.historialIniciado = !!d.historialIniciado;
     base.retencion = normalizarRetencion(d.retencion);
+    base.pcs = normalizarPcs(d.pcs);
+    base.pcsVistas = {};
+    if (d.pcsVistas && typeof d.pcsVistas === 'object') {
+        Object.keys(d.pcsVistas).slice(0, config.PCS_MAX).forEach((k) => {
+            const pc = normalizarPc(k);
+            const v = d.pcsVistas[k] || {};
+            if (pc) base.pcsVistas[pc] = { veces: Math.max(0, Math.floor(Number(v.veces)) || 0), ultima: String(v.ultima || '').slice(0, 19) };
+        });
+    }
     if (d.ajustes && typeof d.ajustes === 'object') {
         const a = d.ajustes;
         base.ajustes.modo = a.modo === 'retencion' ? 'retencion' : 'sesion';
@@ -261,6 +283,7 @@ function normalizar(d) {
         base.ajustes.bloquearCopia = !!a.bloquearCopia;
         base.ajustes.bloquearEscaneo = !!a.bloquearEscaneo;
         base.ajustes.soloPin = !!a.soloPin;
+        base.ajustes.impresionPorPc = !!a.impresionPorPc;
         base.ajustes.carpetaEscaneo = normalizarCarpeta(a.carpetaEscaneo);
         if (config.MINUTOS_SESION_OPCIONES.indexOf(a.minutosSesion) >= 0) {
             base.ajustes.minutosSesion = a.minutosSesion;
@@ -335,6 +358,7 @@ function paraMemoria() {
         contadores: cache.contadores,
         historialIniciado: cache.historialIniciado,
         ajustes: cache.ajustes,
+        pcs: cache.pcs,
     };
 }
 
@@ -450,6 +474,7 @@ export function respaldo() {
         contadores: d.contadores,
         registro: d.registro,
         ajustes: d.ajustes,
+        pcs: d.pcs,
     };
 }
 
@@ -560,6 +585,10 @@ export function restaurarTodo(copia) {
     if (d.registro.length === 0 && Array.isArray(copia.registro)) {
         d.registro = copia.registro.filter((r) => r && typeof r === 'object').slice(0, config.REGISTRO_MAX);
     }
+    // Las PCs asignadas: sólo si aquí no hay ninguna (igual que los contadores).
+    if (Object.keys(d.pcs).length === 0) {
+        d.pcs = normalizarPcs(copia.pcs);
+    }
     const a = normalizar({ usuarios: [], ajustes: copia.ajustes }).ajustes;
     const aj = d.ajustes;
     aj.bloquearCopia = a.bloquearCopia;
@@ -569,7 +598,7 @@ export function restaurarTodo(copia) {
     aj.minutosSesion = a.minutosSesion;
     aj.huellaAdmin = a.huellaAdmin;
     guardar();
-    return { ok: true, usuarios, contadores, aplicar: { modo: a.modo, bloqueoActivo: a.bloqueoActivo } };
+    return { ok: true, usuarios, contadores, aplicar: { modo: a.modo, bloqueoActivo: a.bloqueoActivo, impresionPorPc: a.impresionPorPc } };
 }
 
 /** Solo para las pruebas: olvida la copia en memoria y relee del equipo. */
@@ -637,6 +666,156 @@ export function carpetaEscaneo() {
 
 export function ajustes() {
     return cargar().ajustes;
+}
+
+/* ------------------------------------------------------------------ */
+/* Impresión contada por PC                                             */
+/* ------------------------------------------------------------------ */
+
+/** ¿La impresión desde PC va libre y contada por PC? (sólo en modo sesión) */
+export function impresionPorPc() {
+    const a = cargar().ajustes;
+    return a.modo === 'sesion' && !!a.impresionPorPc;
+}
+
+/**
+ * El nombre de la PC tal como se guarda. El historial lo trae con "pt" delante
+ * (medido el 02-12-2026: "ptDESKTOP-PKLEIH9" para la PC DESKTOP-PKLEIH9, en tres PCs).
+ * Si una PC se llamara de verdad "PT..." y un driver no añadiera el prefijo, saldría sin
+ * esas dos letras: no importa, la misma PC da siempre la misma clave.
+ */
+export function normalizarPc(texto) {
+    let s = String(texto === undefined || texto === null ? '' : texto).trim();
+    if (/^pt./i.test(s)) {
+        s = s.slice(2);
+    }
+    s = s.toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 30);
+    return s || null;
+}
+
+function normalizarPcs(p) {
+    const r = {};
+    if (p && typeof p === 'object') {
+        Object.keys(p).slice(0, config.PCS_MAX).forEach((k) => {
+            const pc = normalizarPc(k);
+            const u = normalizarUsuario(p[k]);
+            if (pc && usuarioValido(u) && u !== SIN_SESION) r[pc] = u;
+        });
+    }
+    return r;
+}
+
+/** A quién se le cuenta lo que imprime esa PC (null si no está asignada). */
+export function usuarioDePc(pc) {
+    const k = normalizarPc(pc);
+    return (k && cargar().pcs[k]) || null;
+}
+
+/**
+ * Asigna una PC a un usuario que exista. Sin usuario, la quita.
+ * @returns {{ok: boolean, error?: string, pc?: string}}
+ */
+export function asignarPc(pc, usuario) {
+    const d = cargar();
+    const k = normalizarPc(pc);
+    if (!k) {
+        return { ok: false, error: 'Falta el nombre de la PC' };
+    }
+    const u = normalizarUsuario(usuario);
+    if (!u) {
+        delete d.pcs[k];
+        guardar();
+        return { ok: true, pc: k };
+    }
+    if (!d.usuarios.some((x) => x.nombre === u)) {
+        return { ok: false, error: 'No existe el usuario ' + u };
+    }
+    if (!d.pcs[k] && Object.keys(d.pcs).length >= config.PCS_MAX) {
+        return { ok: false, error: 'Máximo ' + config.PCS_MAX + ' PCs' };
+    }
+    d.pcs[k] = u;
+    guardar();
+    return { ok: true, pc: k };
+}
+
+/**
+ * Apunta que una PC imprimió. NO guarda: se llama justo antes de contar(), que guarda.
+ * Se quedan las PCS_MAX más recientes.
+ */
+export function anotarPcVista(pc, hora) {
+    const d = cargar();
+    const k = normalizarPc(pc);
+    if (!k) {
+        return;
+    }
+    const v = d.pcsVistas[k] || { veces: 0, ultima: '' };
+    v.veces += 1;
+    v.ultima = String(hora || new Date().toISOString().slice(0, 19).replace('T', ' ')).slice(0, 19);
+    d.pcsVistas[k] = v;
+    const claves = Object.keys(d.pcsVistas);
+    if (claves.length > config.PCS_MAX) {
+        claves.sort((a, b) => (d.pcsVistas[a].ultima < d.pcsVistas[b].ultima ? -1 : 1));
+        delete d.pcsVistas[claves[0]];
+    }
+}
+
+/** Las PCs asignadas a un usuario, ordenadas. */
+export function pcsDeUsuario(nombre) {
+    const n = normalizarUsuario(nombre);
+    const p = cargar().pcs;
+    return Object.keys(p).filter((k) => p[k] === n).sort();
+}
+
+/** "DESKTOP-A, ptLAPTOP-B" -> ['DESKTOP-A', 'LAPTOP-B'] (sin repetir). */
+export function leerPcs(texto) {
+    return String(texto === undefined || texto === null ? '' : texto).split(/[\s,;]+/)
+        .map(normalizarPc).filter((x, i, a) => x && a.indexOf(x) === i);
+}
+
+/**
+ * Deja a `nombre` con exactamente las PCs de `texto` (separadas por comas; vacío = ninguna).
+ * Una PC que era de otra persona pasa a ésta, y se dice en `movidas`.
+ * @returns {{ok: boolean, error?: string, pcs?: string[], movidas?: Array<{pc: string, de: string}>}}
+ */
+export function fijarPcsDeUsuario(nombre, texto) {
+    const d = cargar();
+    const n = normalizarUsuario(nombre);
+    if (!d.usuarios.some((u) => u.nombre === n)) {
+        return { ok: false, error: 'No existe el usuario ' + n };
+    }
+    const nuevas = leerPcs(texto);
+    if (nuevas.length > config.PCS_POR_USUARIO) {
+        return { ok: false, error: 'Máximo ' + config.PCS_POR_USUARIO + ' PCs por usuario' };
+    }
+    const quedan = Object.keys(d.pcs).filter((k) => d.pcs[k] !== n && nuevas.indexOf(k) < 0);
+    if (quedan.length + nuevas.length > config.PCS_MAX) {
+        return { ok: false, error: 'Máximo ' + config.PCS_MAX + ' PCs en total' };
+    }
+    const movidas = nuevas.filter((pc) => d.pcs[pc] && d.pcs[pc] !== n).map((pc) => ({ pc, de: d.pcs[pc] }));
+    const antes = pcsDeUsuario(n);
+    if (antes.join() === nuevas.slice().sort().join()) {
+        return { ok: true, pcs: antes, movidas: [] };
+    }
+    Object.keys(d.pcs).forEach((k) => {
+        if (d.pcs[k] === n) delete d.pcs[k];
+    });
+    nuevas.forEach((pc) => { d.pcs[pc] = n; });
+    guardar();
+    return { ok: true, pcs: nuevas, movidas };
+}
+
+/** [{pc, usuario, veces, ultima}]: las sin asignar primero, luego por nombre. */
+export function pcs() {
+    const d = cargar();
+    const todas = {};
+    Object.keys(d.pcsVistas).forEach((k) => { todas[k] = true; });
+    Object.keys(d.pcs).forEach((k) => { todas[k] = true; });
+    return Object.keys(todas).map((pc) => ({
+        pc,
+        usuario: d.pcs[pc] || null,
+        veces: (d.pcsVistas[pc] && d.pcsVistas[pc].veces) || 0,
+        ultima: (d.pcsVistas[pc] && d.pcsVistas[pc].ultima) || '',
+    })).sort((a, b) => (!!a.usuario - !!b.usuario) || (a.pc < b.pc ? -1 : 1));
 }
 
 export function cambiarAjuste(clave, valor) {
@@ -974,6 +1153,10 @@ export function quitarUsuario(nombre) {
     const d = cargar();
     const antes = d.usuarios.length;
     d.usuarios = d.usuarios.filter((u) => u.nombre !== n);
+    // Sus PCs quedan sin asignar: lo que impriman no puede ir a alguien que ya no existe.
+    Object.keys(d.pcs).forEach((k) => {
+        if (d.pcs[k] === n) delete d.pcs[k];
+    });
     guardar();
     return d.usuarios.length < antes;
 }

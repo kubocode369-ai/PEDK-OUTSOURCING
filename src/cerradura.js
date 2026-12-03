@@ -20,6 +20,12 @@
  */
 
 const IMPRESION = ['FUNC_T_NET_PRINT', 'FUNC_T_USBPORT_PRINT'];
+/**
+ * `impresion` toca la red y el USB juntos. Con `usb` aparte se puede dejar la red
+ * abierta y el cable cerrado (impresión desde PC contada por PC, ver sesion.js).
+ */
+const RED = ['FUNC_T_NET_PRINT'];
+const USB = ['FUNC_T_USBPORT_PRINT'];
 const COPIA = ['FUNC_T_COPY', 'FUNC_T_IDCOPY', 'FUNC_T_BILL'];
 /**
  * El escaneo (medido el 24-09-2026): los dos primeros son los que mandan —el del
@@ -152,13 +158,31 @@ function resumir(detalles, encendido) {
 /**
  * Bloquea. `ok` exige que la impresión de red quede apagada según el propio equipo;
  * el resto (USB, copia) se informa en `detalles` pero no invalida el bloqueo.
- * @param {{impresion?: boolean, copia?: boolean, escaneo?: boolean}} que
+ * @param {{impresion?: boolean, usb?: boolean, copia?: boolean, escaneo?: boolean}} que
+ *   `usb` sigue a `impresion` si no se dice.
  */
 export function cerrar(que) {
     const q = Object.assign({ impresion: true, copia: false, escaneo: false }, que);
+    const usb = q.usb === undefined ? q.impresion : !!q.usb;
     const detalles = [];
     if (q.impresion) {
-        detalles.push(...aplicar(IMPRESION, false));
+        detalles.push(...aplicar(RED, false));
+    }
+    if (usb && !q.impresion) {
+        // Sólo el cable, con la red abierta: como el escaneo, se informa pero no
+        // decide el ok (no está medido que este interruptor obedezca).
+        if (q.copia) {
+            detalles.push(...aplicar(COPIA, false));
+        }
+        const ok = detalles.every((d) => d.ok);
+        detalles.push(...aplicar(USB, false));
+        if (q.escaneo) {
+            detalles.push(...aplicar(conocidos(ESCANEO), false));
+        }
+        return { ok, detalles, resumen: resumir(detalles, false) };
+    }
+    if (usb) {
+        detalles.push(...aplicar(USB, false));
     }
     if (q.copia) {
         detalles.push(...aplicar(COPIA, false));
@@ -180,9 +204,13 @@ export function cerrar(que) {
  */
 export function abrir(que) {
     const q = Object.assign({ impresion: true, copia: true, escaneo: true }, que);
+    const usb = q.usb === undefined ? q.impresion : !!q.usb;
     const detalles = [];
     if (q.impresion) {
-        detalles.push(...aplicar(IMPRESION, true));
+        detalles.push(...aplicar(RED, true));
+    }
+    if (usb) {
+        detalles.push(...aplicar(USB, true));
     }
     if (q.copia) {
         detalles.push(...aplicar(COPIA, true));

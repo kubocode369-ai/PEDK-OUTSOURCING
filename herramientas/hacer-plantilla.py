@@ -43,8 +43,9 @@ def celda(ref, texto, estilo):
 HOJA_USUARIOS = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
     '<cols><col min="1" max="1" width="18" style="1" customWidth="1"/><col min="2" max="2" width="10" style="1" customWidth="1"/>'
-    '<col min="3" max="3" width="36" style="1" customWidth="1"/></cols>'
+    '<col min="3" max="3" width="36" style="1" customWidth="1"/><col min="4" max="4" width="24" style="1" customWidth="1"/></cols>'
     '<sheetData><row r="1">' + celda('A1', 'Usuario', 2) + celda('B1', 'PIN', 2) + celda('C1', 'Nombre completo', 2)
+    + celda('D1', 'PC', 2)
     + '</row></sheetData></worksheet>')
 
 INSTRUCCIONES = [
@@ -52,7 +53,8 @@ INSTRUCCIONES = [
     'Usuario: minúsculas, números y . _ - (sin espacios ni tildes). Es el Nombre que se pone en el driver de su PC.',
     'PIN: de 4 a 8 números. Es la Contraseña del driver. Las columnas están en formato texto para que no se pierdan los ceros.',
     'Nombre completo: opcional, para saber quién es cada usuario.',
-    'Los usuarios que ya existan en la impresora se saltan: no se cambian. Para cambiar a alguien use su ficha en la web.',
+    'PC: opcional. El nombre de su computadora (Windows: Configuración > Sistema > Acerca de > Nombre del dispositivo). Varias, separadas por comas. Lo que imprima desde ella se le cuenta a esa persona.',
+    'Los usuarios que ya existan en la impresora se saltan: no se cambian. Si la fila trae PC, sólo se le pone la PC (el PIN puede ir vacío).',
     'Este fichero lleva los PIN en claro: bórrelo o guárdelo como un documento confidencial después de importar.',
 ]
 HOJA_INSTRUCCIONES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'

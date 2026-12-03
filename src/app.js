@@ -98,6 +98,10 @@ function estadoInicio() {
     if (a.modo === 'retencion') {
         return ['Sólo se imprime con usuario y PIN', COLOR.ok];
     }
+    if (store.impresionPorPc()) {
+        // La red se deja abierta a propósito: lo que sale se cuenta por PC.
+        return ['Imprima desde su PC · copia y escaneo con PIN', COLOR.ok];
+    }
     if (bloqueado === true) {
         return ['Equipo bloqueado: entre para imprimir', COLOR.ok];
     }
@@ -118,7 +122,11 @@ function renderInicio() {
     if (alerta) {
         w.push(etiqueta('aviso', 12, 66, 456, 20, recortar(alerta, 62), COLOR.peligro, 'center'));
     }
-    const pasos = a.modo === 'sesion'
+    const pasos = store.impresionPorPc()
+        ? ['Imprimir: directo desde su PC, sin PIN',
+            a.soloPin ? 'Copiar o escanear: Entrar y marque su PIN' : 'Copiar o escanear: entre con su usuario y PIN',
+            'Pulse Terminar al acabar']
+        : a.modo === 'sesion'
         ? [a.soloPin ? '1. Pulse Entrar y marque su PIN' : '1. Entre con su usuario y PIN', '2. Imprima desde su PC', '3. Pulse Terminar al acabar']
         : ['1. En su PC: "Impresión segura", con su usuario y PIN',
             a.soloPin ? '2. Aquí: Entrar y marque su PIN' : '2. Aquí: Entrar con el mismo usuario y PIN', '3. Elija qué imprimir'];
@@ -389,6 +397,9 @@ function textoSinDocumentos() {
     if (a === 'cerrado') {
         return 'Hay documentos guardados que no se pueden abrir';
     }
+    if (a === 'llegando') {
+        return 'Están llegando documentos…';
+    }
     return 'No tiene documentos en espera';
 }
 
@@ -403,7 +414,7 @@ function renderRetenidos() {
         w.push(etiqueta('vacio', 12, 70, 456, 22, liberando ? 'Actualizando la lista…' : textoSinDocumentos(),
             COLOR.suave, 'center'));
         // Lo que no se abre para no colgar el equipo se le explica a la persona.
-        if (!liberando && retencion.avisoConsulta()) {
+        if (!liberando && retencion.avisoConsulta() === 'cerrado') {
             w.push(etiqueta('vacio2', 12, 96, 456, 22, 'Reinicie la impresora y vuelva a enviar', COLOR.aviso, 'center'));
         }
     }
@@ -481,7 +492,9 @@ function liberar(j) {
         }
         // La función nativa no dice si imprimió: si el documento sigue retenido, no salió.
         if (retencion.sigueRetenido()) {
-            decir('No se confirmó la impresión: revise la bandeja', COLOR.aviso);
+            // La impresora no creó ningún trabajo en 5 s (visto en el cliente el 03-12-2026 con
+            // dos usuarios): no es la bandeja, la orden no se ejecutó.
+            decir('La impresora no empezó a imprimir: vuelva a intentarlo', COLOR.aviso);
         }
         cargarRetenidos();
         if (pantallaActiva() === 'retenidos') {
@@ -537,12 +550,21 @@ function seguirSeguro(e) {
     if (estado.indexOf('Finish') >= 0) {
         if (segurosVistos.delete(e.id)) {
             // Un respiro para que el equipo lo apunte en su lista.
-            setTimeout(guard('seguroGuardado', () => retencion.terminaSeguro(e.id)), config.SEGURO_GUARDADO_MS);
+            setTimeout(guard('seguroGuardado', () => {
+                // Con el último de la tanda se colocan todos: si alguien mira su lista, se le pone al día.
+                if (retencion.terminaSeguro(e.id).length > 0 && !liberando && sesion.activa()
+                    && pantallaActiva() === 'retenidos') {
+                    cargarRetenidos();
+                    repintarSiSePuede(true);
+                }
+            }), config.SEGURO_GUARDADO_MS);
         }
         return;
     }
     if (estado.indexOf('Cancel') >= 0 || estado.indexOf('Abort') >= 0) {
-        segurosVistos.delete(e.id);
+        if (segurosVistos.delete(e.id)) {
+            retencion.cancelaSeguro(e.id);
+        }
         return;
     }
     if (!segurosVistos.has(e.id)) {
@@ -558,10 +580,29 @@ function seguirSeguro(e) {
  * Lo que la app mandó imprimir aparece como un trabajo normal (sin comillas): se comprueba
  * que es de quien debía y se quita de la lista del cajón (retencion.trabajoImpreso).
  */
+/**
+ * Trabajos normales ya vistos (por id). Sólo un trabajo NUEVO confirma lo que se liberó:
+ * 04-12-2026, con un documento largo imprimiéndose, su siguiente aviso de avance confirmaba
+ * el documento recién liberado. Con dos personas (A imprime, B libera) eso daba "se pidió lo
+ * de B y salió lo de A" → el cajón de B se cerraba ("Reinicie la impresora y vuelva a enviar").
+ */
+const trabajosVistos = new Set();
+
 function seguirLiberado(e) {
     if (store.ajustes().modo !== 'retencion' || String(e.tipo).indexOf('PRINT') < 0 || esNombreCitado(e.doc)
-        || !e.doc || !retencion.sigueRetenido()) {
+        || !e.doc) {
         return;
+    }
+    const id = String(e.id);
+    const nuevo = !trabajosVistos.has(id);
+    if (nuevo) {
+        trabajosVistos.add(id);
+        if (trabajosVistos.size > 300) {
+            trabajosVistos.delete(trabajosVistos.values().next().value);
+        }
+    }
+    if (!nuevo || !retencion.sigueRetenido()) {
+        return;   // aviso de avance de un trabajo que ya estaba: no dice nada de lo liberado
     }
     retencion.trabajoImpreso(e.doc);
 }
@@ -639,12 +680,22 @@ function alTrabajo(e) {
             + (e.crudo ? ' · equipo: ' + e.crudo : ''));
         return;
     }
-    const quien = sesion.quienUsa();
+    let quien = sesion.quienUsa();
+    // Impresión contada por PC: lo que llega de una PC es de su dueño, haya o no una
+    // sesión abierta (la sesión es para copiar y escanear). Sin PC (USB, panel), como siempre.
+    const porPc = e.tipo === 'PRINT' && e.pc && store.impresionPorPc();
+    if (porPc) {
+        store.anotarPcVista(e.pc, e.hora);
+        quien = store.usuarioDePc(e.pc) || store.SIN_SESION;
+    }
     store.contar(quien, e);
     console.log('[cuenta] #' + e.id + (e.hora ? '@' + e.hora : '') + ' ' + e.tipo + ' ' + e.paginas + ' pág. -> ' + quien
+        + (porPc ? ' por PC ' + e.pc : '')
         + (e.estado ? ' (' + e.estado + ')' : '') + ' · equipo: ' + (e.origen || 'sin usuario'));
     if (quien === store.SIN_SESION) {
-        if (diagnostico.pruebaActiva()) {
+        if (porPc) {
+            console.log('[cuenta] la PC ' + e.pc + ' no está asignada a nadie: asígnela en la web (Ajustes > PCs)');
+        } else if (diagnostico.pruebaActiva()) {
             diagnostico.anotarFuga(e);
         } else if (store.ajustes().bloqueoActivo) {
             console.log('[cuenta] AVISO: trabajo sin sesión con el bloqueo encendido');
@@ -782,6 +833,7 @@ function arrancar() {
     const a = store.ajustes();
     console.log('[arranque] listo · modo ' + a.modo + ' · bloqueo ' + (a.bloqueoActivo ? 'ON' : 'off')
         + ' · impresión desde PC ' + (bloqueado === null ? '¿?' : bloqueado ? 'bloqueada' : 'abierta')
+        + (store.impresionPorPc() ? ' (contada por PC, ' + store.pcs().filter((p) => p.usuario).length + ' asignadas)' : '')
         + ' · usuarios ' + store.usuarios().length);
 }
 
